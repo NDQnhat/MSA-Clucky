@@ -187,7 +187,9 @@ public class BranchProvisioning {
                     jdbc.update("UPDATE catalog_service.stores SET notification_manager_id=? WHERE id=?", managerUserId, storeId);
                 }
                 if (!currentReadiness.equals(nextReadiness)) {
-                    jdbc.update("UPDATE catalog_service.stores SET version=version+1,account_readiness=? WHERE id=?",
+                    // Do not bump user-facing optimistic-lock version during background/pre-open readiness sync
+                    // so StoreController.updateStore/updateOperation does not self-conflict with 409.
+                    jdbc.update("UPDATE catalog_service.stores SET account_readiness=? WHERE id=?",
                             nextReadiness, storeId);
                     cache.evictStoreMenuCache(storeId);
                 }

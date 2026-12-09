@@ -260,6 +260,7 @@ public class ProductDto {
         private Integer kcal;
         private Integer spicyLevel;
         private Boolean isActive;
+        private Boolean categoryActive = true;
         private List<String> tags = new ArrayList<>();
         private Boolean isAvailable;
         private Boolean isSoldOut;
@@ -336,6 +337,9 @@ public class ProductDto {
 
         public Boolean getIsActive() { return isActive; }
         public void setIsActive(Boolean isActive) { this.isActive = isActive; }
+
+        public Boolean getCategoryActive() { return categoryActive; }
+        public void setCategoryActive(Boolean categoryActive) { this.categoryActive = categoryActive; }
 
         public List<String> getTags() { return tags; }
         public void setTags(List<String> tags) { this.tags = tags != null ? tags : new ArrayList<>(); }

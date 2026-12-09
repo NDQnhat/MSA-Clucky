@@ -53,7 +53,7 @@ public class CatalogEvents {
     @Transactional(propagation = Propagation.MANDATORY)
     public void audit(String action, String targetType, Long targetId, Long storeId) {
         var actor = CurrentActor.require();
-        if (actor.role() != Role.ADMIN) return;
+        if (!Set.of(Role.ADMIN, Role.STORE_MANAGER, Role.STAFF).contains(actor.role())) return;
         var payload = mapper.createObjectNode().put("actorId", actor.userId()).put("actorRole", actor.role().name())
                 .put("action", action).put("targetType", targetType).put("targetId", targetId);
         if (storeId != null) payload.put("storeId", storeId);

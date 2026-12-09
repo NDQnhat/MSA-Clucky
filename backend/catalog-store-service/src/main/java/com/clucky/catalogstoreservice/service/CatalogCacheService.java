@@ -100,8 +100,14 @@ public class CatalogCacheService {
     private void evictAllStoreMenuCachesNow() {
         if (redisTemplate == null) return;
         try {
-            Set<String> keys = redisTemplate.keys("menu:store:*");
-            if (keys != null && !keys.isEmpty()) {
+            var keys = new java.util.HashSet<String>();
+            try (var cursor = redisTemplate.scan(
+                    org.springframework.data.redis.core.ScanOptions.scanOptions().match("menu:store:*").count(200).build())) {
+                while (cursor.hasNext()) {
+                    keys.add(cursor.next());
+                }
+            }
+            if (!keys.isEmpty()) {
                 redisTemplate.delete(keys);
                 log.info("Evicted all store menu caches: {} keys", keys.size());
             }

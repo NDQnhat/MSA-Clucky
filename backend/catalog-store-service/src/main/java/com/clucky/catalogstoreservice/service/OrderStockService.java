@@ -40,6 +40,7 @@ public class OrderStockService {
         String status = ledger.get("status").toString();
         if ("CANCELLED".equals(status)) return;
         boolean cancelled = "order.cancelled".equals(event.eventType());
+        boolean restoreStock = !cancelled || event.payload().path("restoreStock").asBoolean(true);
         Map<Long, Integer> quantities = new TreeMap<>();
         if (cancelled && "DEDUCTED".equals(status)) {
             try {
@@ -50,7 +51,12 @@ public class OrderStockService {
                 }
             } catch (java.io.IOException failure) { throw new IllegalStateException("Invalid stock ledger", failure); }
         } else if (!cancelled) {
-            if ("DEDUCTED".equals(status)) return;
+            if ("DEDUCTED".equals(status)) {
+                // Replace sync-reserve-* marker with the real order.created event_id so StockReconciliationScheduler skips confirmed orders.
+                jdbc.update("UPDATE catalog_service.order_stock_ledger SET event_id=?,correlation_id=?,updated_at=now() WHERE order_id=? AND event_id LIKE 'sync-reserve-%'",
+                        event.eventId(), event.correlationId(), orderId);
+                return;
+            }
             if (event.payload().has("stockQuantities")) {
                 JsonNode snapshot = event.payload().path("stockQuantities");
                 if (!snapshot.isObject() || snapshot.isEmpty()) throw new IllegalArgumentException("Stock snapshot required");
@@ -63,7 +69,9 @@ public class OrderStockService {
                 }
             } else quantities = quantities(event.payload().path("items"), combos);
         }
-        for (var entry : quantities.entrySet()) inventory.changeForOrder(storeId, entry.getKey(), cancelled ? entry.getValue() : -entry.getValue());
+        if (!cancelled || restoreStock) {
+            for (var entry : quantities.entrySet()) inventory.changeForOrder(storeId, entry.getKey(), cancelled ? entry.getValue() : -entry.getValue());
+        }
         jdbc.update("UPDATE catalog_service.order_stock_ledger SET status=?,quantities=?::jsonb,event_id=?,correlation_id=?,updated_at=now() WHERE order_id=?",
                 cancelled ? "CANCELLED" : "DEDUCTED", mapper.valueToTree(quantities).toString(), event.eventId(), event.correlationId(), orderId);
     }

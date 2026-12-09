@@ -39,6 +39,8 @@ public class VoucherService {
     private final VoucherRepository voucherRepository;
     private final VoucherAuditOutbox audit;
     private final VoucherStoreVerifier stores;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     public VoucherService(VoucherRepository voucherRepository, VoucherAuditOutbox audit, VoucherStoreVerifier stores) {
         this.voucherRepository = voucherRepository;
@@ -476,11 +478,19 @@ public class VoucherService {
             existing.setApprovedBy(null);
         }
 
+        Instant previousEndAt = existing.getEndAt();
         validateVoucherRequest(request, id);
         mapDtoToEntity(request, existing);
 
         Voucher saved = voucherRepository.save(existing);
         voucherRepository.flush();
+        if (jdbc != null && previousEndAt != null && saved.getEndAt() != null && saved.getEndAt().isAfter(previousEndAt)) {
+            java.sql.Timestamp newEnd = java.sql.Timestamp.from(saved.getEndAt());
+            jdbc.update("UPDATE promotion_service.customer_voucher_instances SET expires_at=? WHERE campaign_id=? AND state='ISSUED' AND expires_at < ?",
+                    newEnd, saved.getId(), newEnd);
+            jdbc.update("UPDATE promotion_service.printed_voucher_instances SET expires_at=?, updated_at=now() WHERE campaign_id=? AND state='ISSUED' AND expires_at < ?",
+                    newEnd, saved.getId(), newEnd);
+        }
         audit.record(actorId, actorRole, saved.getStoreId(), "VOUCHER_UPDATED", "VOUCHER", saved.getId(), before, snapshot(saved));
         return VoucherResponse.fromEntity(saved);
     }

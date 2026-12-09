@@ -306,14 +306,16 @@ public class PrintedVoucherService {
         }
 
         var tickets = jdbc.queryForList("""
-                SELECT sequence_no, code_ciphertext
+                SELECT sequence_no, code_ciphertext, expires_at
                 FROM promotion_service.printed_voucher_instances
-                WHERE batch_id = ? AND state = 'ISSUED'
+                WHERE batch_id = ? AND state = 'ISSUED' AND expires_at >= now()
                 ORDER BY sequence_no ASC
                 """, batchId);
         if (tickets.isEmpty()) {
-            throw new ConflictException("Lô phiếu không còn tờ nào ở trạng thái khả dụng (ISSUED) để in");
+            throw new ConflictException("Lô phiếu không còn tờ nào ở trạng thái khả dụng (ISSUED) còn hạn để in");
         }
+
+        Instant ticketExpiresAt = instant(tickets.getFirst(), "expires_at");
 
         List<TicketRenderItem> renderItems = new ArrayList<>(tickets.size());
         for (var ticket : tickets) {
@@ -344,7 +346,7 @@ public class PrintedVoucherService {
                 (BigDecimal) batch.get("discount_value"),
                 (BigDecimal) batch.get("min_order_amount"),
                 (BigDecimal) batch.get("max_discount"),
-                instant(batch, "end_at"),
+                ticketExpiresAt != null ? ticketExpiresAt : instant(batch, "end_at"),
                 storeId,
                 storeName,
                 instant(batch, "created_at"),
@@ -1081,6 +1083,31 @@ public class PrintedVoucherService {
 
     private static long number(Map<String, Object> row, String field) {
         return ((Number) row.get(field)).longValue();
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${clucky.voucher.printed-expiry-sweep-ms:300000}")
+    @Transactional
+    public void expireStalePrintedTickets() {
+        var expiredCampaigns = jdbc.queryForList("""
+                SELECT DISTINCT campaign_id
+                FROM promotion_service.printed_voucher_instances
+                WHERE state = 'ISSUED' AND expires_at < now()
+                LIMIT 50
+                """, Long.class);
+        for (Long campaignId : expiredCampaigns) {
+            Voucher campaign = campaigns.findByIdWithLock(campaignId).orElse(null);
+            if (campaign == null) continue;
+            int expiredCount = jdbc.update("""
+                    UPDATE promotion_service.printed_voucher_instances
+                    SET state = 'EXPIRED', updated_at = now()
+                    WHERE campaign_id = ? AND state = 'ISSUED' AND expires_at < now()
+                    """, campaignId);
+            if (expiredCount > 0) {
+                int remainingUnredeemed = Math.max(0, campaign.getPrintedUnredeemed() - expiredCount);
+                campaign.setPrintedUnredeemed(remainingUnredeemed);
+                campaigns.saveAndFlush(campaign);
+            }
+        }
     }
 
     private static Instant instant(Map<String, Object> row, String field) {

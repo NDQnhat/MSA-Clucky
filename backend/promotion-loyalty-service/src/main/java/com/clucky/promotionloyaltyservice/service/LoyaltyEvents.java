@@ -53,20 +53,23 @@ public class LoyaltyEvents {
             throw new IllegalArgumentException("Invalid loyalty event identity");
         long orderId = payload.path("orderId").asLong();
         Long customerId = payload.path("customerId").isIntegralNumber() ? payload.path("customerId").asLong() : null;
-        OrderState state = orderState(orderId, customerId);
+        OrderState state = orderState(orderId, customerId, counterOrder);
         if (counterOrder) counter.settle(orderId, state.status(), event.eventId(), event.correlationId());
         else loyalty.settle(orderId, customerId, state.status(), event.eventId(), event.correlationId());
-        vouchers.settle(orderId, customerId, state.status(), event.eventId(), event.correlationId());
+        vouchers.settle(orderId, counterOrder ? null : customerId, state.status(), event.eventId(), event.correlationId());
         acknowledgment.acknowledge();
     }
     public record OrderState(Long orderId, Long customerId, String status) {}
-    private OrderState orderState(long orderId, Long customerId) {
+    private OrderState orderState(long orderId, Long customerId, boolean counterOrder) {
         OrderState state = orders.get().uri(orderUrl + "/internal/loyalty/orders/" + orderId)
                 .headers(headers -> headers.setBearerAuth(credential.token())).retrieve().body(OrderState.class);
         if (state == null || state.orderId() == null || state.orderId() != orderId || state.status() == null)
             throw new IllegalStateException("Invalid order reconciliation response");
         if ("MISSING".equals(state.status()) && state.customerId() == null) return state;
-        if (!java.util.Objects.equals(state.customerId(), customerId) || !Set.of("PENDING_PAYMENT", "CONFIRMED", "PREPARING", "READY", "SHIPPING", "COMPLETED", "CANCELLED").contains(state.status()))
+        boolean ownerOk = counterOrder
+                ? state.customerId() == null
+                : java.util.Objects.equals(state.customerId(), customerId);
+        if (!ownerOk || !Set.of("PENDING_PAYMENT", "CONFIRMED", "PREPARING", "READY", "SHIPPING", "COMPLETED", "CANCELLED", "DELIVERY_FAILED").contains(state.status()))
             throw new IllegalStateException("Invalid order reconciliation response");
         return state;
     }
@@ -74,10 +77,11 @@ public class LoyaltyEvents {
     public void reconcile() {
         for (var pending : loyalty.pending()) {
             try {
-                OrderState state = orderState(pending.orderId(), pending.customerId());
-                if (pending.customerId() == null) counter.settle(pending.orderId(), state.status(), null, null);
+                boolean isCounter = pending.counterOrder() || pending.customerId() == null;
+                OrderState state = orderState(pending.orderId(), pending.customerId(), isCounter);
+                if (isCounter) counter.settle(pending.orderId(), state.status(), null, null);
                 else loyalty.settle(pending.orderId(), pending.customerId(), state.status(), null, null);
-                vouchers.settle(pending.orderId(), pending.customerId(), state.status(), null, null);
+                vouchers.settle(pending.orderId(), isCounter ? null : pending.customerId(), state.status(), null, null);
             } catch (RestClientResponseException failure) {
                 LOG.warn("event=loyalty_reconcile_deferred orderId={} status={}", pending.orderId(), failure.getStatusCode().value());
             } catch (Exception failure) {
@@ -88,7 +92,8 @@ public class LoyaltyEvents {
         // a loyalty wallet; they must still be reconciled against the order.
         for (var pending : vouchers.pending()) {
             try {
-                OrderState state = orderState(pending.orderId(), pending.customerId());
+                boolean isCounter = pending.customerId() == null;
+                OrderState state = orderState(pending.orderId(), pending.customerId(), isCounter);
                 vouchers.settle(pending.orderId(), pending.customerId(), state.status(), null, null);
             } catch (RestClientResponseException failure) {
                 LOG.warn("event=voucher_reconcile_deferred orderId={} status={}",

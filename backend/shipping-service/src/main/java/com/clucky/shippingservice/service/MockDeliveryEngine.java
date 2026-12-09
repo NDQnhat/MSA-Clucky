@@ -93,22 +93,27 @@ public class MockDeliveryEngine {
 
     @Transactional
     public void acceptOrderStatus(DomainEvent event) {
-        if (!enabled) return;
         if (!"cart-order-service".equals(event.sourceService())
-                || !"order.status-changed".equals(event.eventType())) {
+                || !Set.of("order.status-changed", "order.cancelled").contains(event.eventType())) {
             throw new IllegalArgumentException("Invalid order status source");
         }
         JsonNode payload = event.payload();
         if (!"DELIVERY".equals(payload.path("type").asText())) return;
-        String status = payload.path("status").asText();
+        String status = "order.cancelled".equals(event.eventType()) ? "CANCELLED" : payload.path("status").asText();
         if (!"READY".equals(status)) {
             if (Set.of("CANCELLED", "DELIVERY_FAILED", "COMPLETED").contains(status)) {
+                long orderId = requiredId(payload, "orderId");
                 jdbc.update("DELETE FROM " + READY + " r WHERE r.order_id=? AND NOT EXISTS "
                         + "(SELECT 1 FROM " + ATTEMPTS + " a WHERE a.order_id=r.order_id)",
-                        requiredId(payload, "orderId"));
+                        orderId);
+                if ("CANCELLED".equals(status)) {
+                    jdbc.update("UPDATE shipping_service.shipments SET status='CANCELLED', updated_at=now() "
+                            + "WHERE order_id=? AND status IN ('CREATED','ASSIGNED')", orderId);
+                }
             }
             return;
         }
+        if (!enabled) return;
         long orderId = requiredId(payload, "orderId");
         long storeId = requiredId(payload, "storeId");
         String method = payload.path("paymentMethod").asText();

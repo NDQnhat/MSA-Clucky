@@ -27,7 +27,9 @@ public class LocationController {
     private final String token;
     private final ObjectMapper mapper;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-    private long nextRequest;
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.Deque<Long>> clientBuckets = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int MAX_REQUESTS_PER_WINDOW = 8;
+    private static final long WINDOW_NANOS = 10_000_000_000L;
     public record Place(String label, String detail, String province, String district, String ward,
                         double latitude, double longitude, String featureType, String accuracy) {}
 
@@ -38,7 +40,8 @@ public class LocationController {
 
     @GetMapping("/search")
     public ResponseEntity<List<Place>> search(@RequestParam String text, @RequestParam(defaultValue = "vi") String lang,
-            @RequestParam(required = false) Double latitude, @RequestParam(required = false) Double longitude) {
+            @RequestParam(required = false) Double latitude, @RequestParam(required = false) Double longitude,
+            HttpServletRequest httpRequest) {
         if (text.trim().length() < 3 || text.length() > 200) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         String proximity = "";
         if (latitude != null || longitude != null) {
@@ -47,15 +50,24 @@ public class LocationController {
         }
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(query("forward?q="
                 + URLEncoder.encode(text.trim(), StandardCharsets.UTF_8)
-                + "&country=vn&autocomplete=true&limit=5" + proximity, lang));
+                + "&country=vn&autocomplete=true&limit=5" + proximity, lang, clientKey(httpRequest)));
     }
 
     @GetMapping("/reverse")
     public ResponseEntity<List<Place>> reverse(@RequestParam double latitude, @RequestParam double longitude,
-            @RequestParam(defaultValue = "vi") String lang) {
+            @RequestParam(defaultValue = "vi") String lang, HttpServletRequest httpRequest) {
         validateCoordinates(latitude, longitude);
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(query("reverse?latitude="
-                + latitude + "&longitude=" + longitude + "&types=address,street", lang));
+                + latitude + "&longitude=" + longitude + "&types=address,street", lang, clientKey(httpRequest)));
+    }
+
+    private static String clientKey(HttpServletRequest request) {
+        if (request == null) return "unknown";
+        String forwarded = request.getHeader("X-Clucky-Client-IP");
+        if (forwarded != null && !forwarded.isBlank()) return forwarded.strip();
+        String realIp = request.getHeader("X-Real-IP");
+        if (realIp != null && !realIp.isBlank()) return realIp.strip();
+        return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     }
 
     private static void validateCoordinates(Double latitude, Double longitude) {
@@ -63,16 +75,28 @@ public class LocationController {
                 || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
     }
 
-    private synchronized void reserveRequest() {
+    private void reserveRequest(String clientKey) {
         long now = System.nanoTime();
-        if (nextRequest != 0 && now < nextRequest) throw new LocationFailure(429, "MAPBOX_RATE_LIMITED");
-        nextRequest = now + 500_000_000L;
+        if (clientBuckets.size() > 2000) {
+            clientBuckets.entrySet().removeIf(e -> {
+                synchronized (e.getValue()) {
+                    while (!e.getValue().isEmpty() && now - e.getValue().peekFirst() > WINDOW_NANOS) e.getValue().pollFirst();
+                    return e.getValue().isEmpty();
+                }
+            });
+        }
+        var bucket = clientBuckets.computeIfAbsent(clientKey, k -> new java.util.ArrayDeque<>());
+        synchronized (bucket) {
+            while (!bucket.isEmpty() && now - bucket.peekFirst() > WINDOW_NANOS) bucket.pollFirst();
+            if (bucket.size() >= MAX_REQUESTS_PER_WINDOW) throw new LocationFailure(429, "MAPBOX_RATE_LIMITED");
+            bucket.addLast(now);
+        }
     }
 
-    private List<Place> query(String query, String language) {
+    private List<Place> query(String query, String language, String clientKey) {
         if (token.isBlank()) throw new LocationFailure(503, "MAPBOX_NOT_CONFIGURED");
         if (!List.of("vi", "en").contains(language)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        reserveRequest();
+        reserveRequest(clientKey);
         try {
             URI uri = URI.create("https://api.mapbox.com/search/geocode/v6/" + query + "&language=" + language
                     + "&permanent=false&access_token=" + URLEncoder.encode(token, StandardCharsets.UTF_8));

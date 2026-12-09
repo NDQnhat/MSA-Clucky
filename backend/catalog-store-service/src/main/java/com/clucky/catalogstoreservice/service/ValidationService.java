@@ -88,6 +88,10 @@ public class ValidationService {
                 message = isEn
                         ? "Store '" + storeName + "' is temporarily closed."
                         : "Chi nhánh '" + storeName + "' hiện đang tạm đóng cửa.";
+            } else if (!"READY".equals(store.getAccountReadiness())) {
+                message = isEn
+                        ? "Store '" + storeName + "' is not ready for operations yet."
+                        : "Chi nhánh '" + storeName + "' hiện chưa sẵn sàng nhận đơn.";
             } else {
                 String openStr = store.getOpenTime() != null ? store.getOpenTime().format(TIME_FORMAT) : "";
                 String closeStr = store.getCloseTime() != null ? store.getCloseTime().format(TIME_FORMAT) : "";
@@ -106,10 +110,12 @@ public class ValidationService {
 
         Map<Long, Long> totalDemandedQuantity = new HashMap<>();
         Map<Long, Combo> comboCache = new HashMap<>();
+        Set<Long> allProductIds = new LinkedHashSet<>();
 
         for (ValidationDto.ValidateItemRequest itemReq : request.getItems()) {
             int qty = itemReq.getQuantity() != null && itemReq.getQuantity() > 0 ? itemReq.getQuantity() : 1;
             if (itemReq.getProductId() != null) {
+                allProductIds.add(itemReq.getProductId());
                 totalDemandedQuantity.merge(itemReq.getProductId(), (long) qty, (current, added) -> current > Long.MAX_VALUE - added ? Long.MAX_VALUE : current + added);
             } else if (itemReq.getComboId() != null) {
                 Combo combo = comboCache.computeIfAbsent(itemReq.getComboId(), id ->
@@ -118,6 +124,7 @@ public class ValidationService {
                 if (combo != null && combo.getItems() != null) {
                     for (ComboItem ci : combo.getItems()) {
                         if (ci.getProduct() != null && ci.getProduct().getId() != null) {
+                            allProductIds.add(ci.getProduct().getId());
                             long compQty = (long) (ci.getQuantity() != null && ci.getQuantity() > 0 ? ci.getQuantity() : 1) * qty;
                             totalDemandedQuantity.merge(ci.getProduct().getId(), compQty, (current, added) -> current > Long.MAX_VALUE - added ? Long.MAX_VALUE : current + added);
                         }
@@ -125,6 +132,32 @@ public class ValidationService {
                 }
             }
         }
+
+        Map<Long, Product> productsById = allProductIds.isEmpty()
+                ? Map.of()
+                : productRepository.findAllById(allProductIds).stream()
+                        .filter(p -> p.getId() != null)
+                        .collect(Collectors.toMap(Product::getId, p -> p, (a, b) -> a));
+        Map<Long, StoreProduct> storeProductsByProductId = allProductIds.isEmpty()
+                ? Map.of()
+                : storeProductRepository.findByStoreIdAndProductIdIn(store.getId(), allProductIds).stream()
+                        .filter(sp -> sp.getProduct() != null && sp.getProduct().getId() != null)
+                        .collect(Collectors.toMap(sp -> sp.getProduct().getId(), sp -> sp, (a, b) -> a));
+        Map<Long, StoreInventory> storeInventoriesByProductId = allProductIds.isEmpty()
+                ? Map.of()
+                : storeInventoryRepository.findByStoreIdAndProductIdIn(store.getId(), allProductIds).stream()
+                        .filter(si -> si.getProduct() != null && si.getProduct().getId() != null)
+                        .collect(Collectors.toMap(si -> si.getProduct().getId(), si -> si, (a, b) -> a));
+        Map<Long, List<ProductOption>> optionsByProductId = allProductIds.isEmpty()
+                ? Map.of()
+                : optionRepository.findByProductIdIn(allProductIds).stream()
+                        .filter(opt -> opt.getProduct() != null && opt.getProduct().getId() != null)
+                        .collect(Collectors.groupingBy(opt -> opt.getProduct().getId()));
+        Map<Long, List<ProductTopping>> toppingsByProductId = allProductIds.isEmpty()
+                ? Map.of()
+                : toppingRepository.findByProductIdIn(allProductIds).stream()
+                        .filter(top -> top.getProduct() != null && top.getProduct().getId() != null)
+                        .collect(Collectors.groupingBy(top -> top.getProduct().getId()));
 
         for (ValidationDto.ValidateItemRequest itemReq : request.getItems()) {
             ValidationDto.ValidatedItem itemResult = new ValidationDto.ValidatedItem();
@@ -139,8 +172,10 @@ public class ValidationService {
                     itemResult.setReason(isEn ? "Combo selections are only valid for combo items." : "Tùy chọn combo chỉ được gửi cho món thuộc combo.");
                     allValid = false;
                 }
-                Optional<Product> prodOpt = productRepository.findById(itemReq.getProductId());
-                if (prodOpt.isEmpty() || !Boolean.TRUE.equals(prodOpt.get().getIsActive())) {
+                Optional<Product> prodOpt = Optional.ofNullable(productsById.get(itemReq.getProductId()));
+                boolean categoryInactive = prodOpt.isPresent() && prodOpt.get().getCategory() != null
+                        && !Boolean.TRUE.equals(prodOpt.get().getCategory().getIsActive());
+                if (prodOpt.isEmpty() || !Boolean.TRUE.equals(prodOpt.get().getIsActive()) || categoryInactive) {
                     itemResult.setAvailable(false);
                     itemResult.setErrorCode("RESOURCE_NOT_FOUND");
                     itemResult.setReason(isEn ? "Item does not exist or is no longer active." : "Món ăn không tồn tại hoặc đã ngừng phục vụ.");
@@ -150,8 +185,8 @@ public class ValidationService {
                     itemResult.setName(prod.resolveName(lang));
                     itemResult.setNameI18n(prod.getName());
 
-                    Optional<StoreProduct> spOpt = storeProductRepository.findByStoreIdAndProductId(store.getId(), prod.getId());
-                    Optional<StoreInventory> siOpt = storeInventoryRepository.findByStoreIdAndProductId(store.getId(), prod.getId());
+                    Optional<StoreProduct> spOpt = Optional.ofNullable(storeProductsByProductId.get(prod.getId()));
+                    Optional<StoreInventory> siOpt = Optional.ofNullable(storeInventoriesByProductId.get(prod.getId()));
 
                     if (spOpt.isEmpty()) {
                         itemResult.setAvailable(false);
@@ -191,7 +226,7 @@ public class ValidationService {
                     BigDecimal unitPrice = spOpt.map(StoreProduct::getStorePrice).filter(Objects::nonNull).orElse(prod.getBasePrice());
                     itemResult.setUnitPrice(unitPrice);
 
-                    List<ProductOption> productOptions = optionRepository.findByProductId(prod.getId());
+                    List<ProductOption> productOptions = optionsByProductId.getOrDefault(prod.getId(), List.of());
                     Map<LocalizedText, List<ProductOption>> groupMap = productOptions.stream()
                             .collect(Collectors.groupingBy(ProductOption::getGroupName, LinkedHashMap::new, Collectors.toList()));
                     Map<Long, ProductOption> validOptionMap = productOptions.stream()
@@ -250,7 +285,7 @@ public class ValidationService {
 
                     BigDecimal toppingExtras = BigDecimal.ZERO;
                     boolean toppingsValid = true;
-                    List<ProductTopping> productToppings = toppingRepository.findByProductId(prod.getId());
+                    List<ProductTopping> productToppings = toppingsByProductId.getOrDefault(prod.getId(), List.of());
                     Map<Long, ProductTopping> validToppingMap = productToppings.stream()
                             .collect(Collectors.toMap(ProductTopping::getId, t -> t));
                     List<Long> requestedToppingIds = itemReq.getToppingIds() != null ? itemReq.getToppingIds() : Collections.emptyList();
@@ -325,8 +360,8 @@ public class ValidationService {
                                 break;
                             }
 
-                            Optional<StoreProduct> spOpt = storeProductRepository.findByStoreIdAndProductId(store.getId(), cp.getId());
-                            Optional<StoreInventory> siOpt = storeInventoryRepository.findByStoreIdAndProductId(store.getId(), cp.getId());
+                            Optional<StoreProduct> spOpt = Optional.ofNullable(storeProductsByProductId.get(cp.getId()));
+                            Optional<StoreInventory> siOpt = Optional.ofNullable(storeInventoriesByProductId.get(cp.getId()));
 
                             if (spOpt.isEmpty()) {
                                 itemResult.setAvailable(false);
@@ -392,7 +427,7 @@ public class ValidationService {
                         allValid = false;
                     } else {
                         ComboSelectionValidation selectionValidation = validateComboSelections(
-                                combo, itemReq.getComboSelections(), itemResult, lang);
+                                combo, itemReq.getComboSelections(), itemResult, lang, optionsByProductId, toppingsByProductId);
                         if (!selectionValidation.valid()) {
                             itemResult.setAvailable(false);
                             itemResult.setErrorCode("VALIDATION_ERROR");
@@ -453,7 +488,9 @@ public class ValidationService {
             Combo combo,
             List<ValidationDto.ComboSelectionRequest> requestedSelections,
             ValidationDto.ValidatedItem itemResult,
-            String lang) {
+            String lang,
+            Map<Long, List<ProductOption>> optionsByProductId,
+            Map<Long, List<ProductTopping>> toppingsByProductId) {
         boolean isEn = "en".equalsIgnoreCase(lang);
         Map<Long, ComboItem> comboItemsById = new LinkedHashMap<>();
         for (ComboItem comboItem : combo.getItems()) {
@@ -488,7 +525,7 @@ public class ValidationService {
 
             int componentQuantity = comboItem.getQuantity() != null && comboItem.getQuantity() > 0
                     ? comboItem.getQuantity() : 1;
-            List<ProductOption> productOptions = optionRepository.findByProductId(product.getId());
+            List<ProductOption> productOptions = optionsByProductId.getOrDefault(product.getId(), List.of());
             Map<Long, ProductOption> optionsById = productOptions.stream()
                     .collect(Collectors.toMap(ProductOption::getId, option -> option));
             Map<LocalizedText, List<ProductOption>> optionsByGroup = productOptions.stream()
@@ -553,23 +590,21 @@ public class ValidationService {
                         product.getName(), option.getGroupName(), option.getName()));
             }
 
-            if (hasDynamicOptionSelection) {
-                for (Map.Entry<LocalizedText, List<ProductOption>> group : optionsByGroup.entrySet()) {
-                    boolean required = group.getValue().stream()
-                            .anyMatch(option -> option.getIsRequired() == null || Boolean.TRUE.equals(option.getIsRequired()));
-                    if (required && !chosenGroups.contains(group.getKey())) {
-                        return new ComboSelectionValidation(false,
-                                isEn ? "Missing required option for '" + product.resolveName(lang) + "', group '" + LocalizedText.resolve(group.getKey(), lang) + "'."
-                                        : "Thiếu tùy chọn bắt buộc cho món '" + product.resolveName(lang) + "', nhóm '" + LocalizedText.resolve(group.getKey(), lang) + "'.",
-                                BigDecimal.ZERO);
-                    }
+            for (Map.Entry<LocalizedText, List<ProductOption>> group : optionsByGroup.entrySet()) {
+                boolean required = group.getValue().stream()
+                        .anyMatch(option -> option.getIsRequired() == null || Boolean.TRUE.equals(option.getIsRequired()));
+                if (required && !chosenGroups.contains(group.getKey())) {
+                    return new ComboSelectionValidation(false,
+                            isEn ? "Missing required option for '" + product.resolveName(lang) + "', group '" + LocalizedText.resolve(group.getKey(), lang) + "'."
+                                    : "Thiếu tùy chọn bắt buộc cho món '" + product.resolveName(lang) + "', nhóm '" + LocalizedText.resolve(group.getKey(), lang) + "'.",
+                            BigDecimal.ZERO);
                 }
             }
 
             List<Long> requestedToppingIds = selection != null && selection.toppingIds() != null
                     ? selection.toppingIds() : List.of();
             Set<Long> seenToppingIds = new HashSet<>();
-            Map<Long, ProductTopping> toppingsById = toppingRepository.findByProductId(product.getId()).stream()
+            Map<Long, ProductTopping> toppingsById = toppingsByProductId.getOrDefault(product.getId(), List.of()).stream()
                     .collect(Collectors.toMap(ProductTopping::getId, topping -> topping));
             BigDecimal toppingExtras = BigDecimal.ZERO;
             for (Long toppingId : requestedToppingIds) {

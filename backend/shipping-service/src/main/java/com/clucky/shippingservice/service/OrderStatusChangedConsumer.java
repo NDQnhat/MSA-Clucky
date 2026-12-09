@@ -16,7 +16,7 @@ public class OrderStatusChangedConsumer {
         this.engine = engine;
     }
 
-    @KafkaListener(topics = "order.status-changed",
+    @KafkaListener(topics = {"order.status-changed", "order.cancelled"},
             groupId = "${spring.kafka.consumer.group-id:shipping-service}")
     public void onOrderStatus(ConsumerRecord<String, String> record, Acknowledgment acknowledgment) {
         engine.acceptOrderStatus(mapper.fromJson(record.value(), record.topic()));

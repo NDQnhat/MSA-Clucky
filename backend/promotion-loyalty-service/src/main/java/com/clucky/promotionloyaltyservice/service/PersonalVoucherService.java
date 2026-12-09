@@ -26,9 +26,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -106,6 +109,7 @@ public class PersonalVoucherService {
                 campaignId, ownerId);
         if (!existing.isEmpty()) return view(existing.getFirst(), campaign, false, lang);
         checkCampaign(campaign, Instant.now());
+        checkQuota(campaign);
         // Claiming does not consume campaign usage or reserve a quota slot.
         String selector = randomChars(12);
         String code = "CK1-" + selector + "-" + randomChars(32);
@@ -129,11 +133,24 @@ public class PersonalVoucherService {
 
     @Transactional(readOnly = true)
     public List<PersonalVoucherView> mine(long ownerId, String lang) {
-        var result = new ArrayList<PersonalVoucherView>();
         var rows = jdbc.queryForList("SELECT * FROM promotion_service.customer_voucher_instances WHERE customer_id=? ORDER BY issued_at DESC", ownerId);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> campaignIds = new LinkedHashSet<>();
         for (var row : rows) {
-            var campaign = campaigns.findById(number(row, "campaign_id"))
-                    .orElseThrow(() -> new ApiException(ErrorCode.VOUCHER_NOT_FOUND));
+            campaignIds.add(number(row, "campaign_id"));
+        }
+        Map<Long, Voucher> campaignsById = new HashMap<>();
+        for (Voucher campaign : campaigns.findAllByIdInWithStoreIds(campaignIds)) {
+            campaignsById.put(campaign.getId(), campaign);
+        }
+        var result = new ArrayList<PersonalVoucherView>(rows.size());
+        for (var row : rows) {
+            Voucher campaign = campaignsById.get(number(row, "campaign_id"));
+            if (campaign == null) {
+                throw new ApiException(ErrorCode.VOUCHER_NOT_FOUND);
+            }
             result.add(view(row, campaign, false, lang));
         }
         return result;

@@ -265,7 +265,8 @@ public class LiveLoyaltySessionService {
             throw new ConflictException("Loyalty scan already used");
         }
         long customerId = ((Number) row.get("customer_id")).longValue();
-        session((String) row.get("session_id"));
+        // Do not reject a valid, unexpired, draft-bound scanProof merely because the
+        // customer closed /loyalty (e.g., to open their banking app) after scanning.
         if (consume) jdbc.update("UPDATE promotion_service.loyalty_scan_proofs SET consumed_order_id=? WHERE id=?",
                 orderId, row.get("id"));
         return customerId;

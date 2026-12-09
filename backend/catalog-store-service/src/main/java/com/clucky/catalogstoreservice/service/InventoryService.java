@@ -215,7 +215,6 @@ public class InventoryService {
         storeInventoryRepository.saveAndFlush(inventory);
         storeProductRepository.findByStoreIdAndProductId(storeId, productId).ifPresent(product -> {
             if (quantity == 0) product.setIsSoldOut(true);
-            else if (previous == 0) product.setIsSoldOut(false);
             storeProductRepository.saveAndFlush(product);
         });
         evaluateStockEpisode(storeId, inventory.getProduct(), previous, quantity, inventory.getStore().getLowStockThreshold());
@@ -228,6 +227,11 @@ public class InventoryService {
         }
         StoreInventory inventory = storeInventoryRepository.lockByStoreAndProduct(storeId, productId)
                 .orElseThrow(() -> new ApiException(ErrorCode.INSUFFICIENT_INVENTORY, "Món ăn không tồn tại trong kho"));
+
+        StoreProduct sp = storeProductRepository.findByStoreIdAndProductId(storeId, productId).orElse(null);
+        if (sp == null || !Boolean.TRUE.equals(sp.getIsAvailable()) || Boolean.TRUE.equals(sp.getIsSoldOut())) {
+            throw new ApiException(ErrorCode.PRODUCT_OUT_OF_STOCK, "Món ăn đã tạm hết hoặc ngừng bán tại chi nhánh");
+        }
 
         if (expectedVersion != null && !expectedVersion.equals(inventory.getVersion())) {
             LOG.warn("event=inventory_version_conflict storeId={} productId={} currentVer={} expectedVer={}",
@@ -278,11 +282,13 @@ public class InventoryService {
 
         // Re-evaluate affected products in store inventory
         List<StoreInventory> inventories = storeInventoryRepository.findByStoreIdWithProductAndCategory(storeId);
+        Map<Long, LowStockEpisode> openEpisodesByProductId = lowStockEpisodeRepository
+                .findByStoreIdAndStatus(storeId, "OPEN").stream()
+                .collect(Collectors.toMap(LowStockEpisode::getProductId, ep -> ep, (first, second) -> first));
         for (StoreInventory item : inventories) {
             Product p = item.getProduct();
             int qty = item.getQuantityAvailable() != null ? item.getQuantityAvailable() : 0;
-            Optional<LowStockEpisode> openEpisode = lowStockEpisodeRepository
-                    .findByStoreIdAndProductIdAndStatus(storeId, p.getId(), "OPEN");
+            Optional<LowStockEpisode> openEpisode = Optional.ofNullable(openEpisodesByProductId.get(p.getId()));
 
             if (qty <= newThreshold) {
                 if (openEpisode.isEmpty()) {
@@ -331,7 +337,7 @@ public class InventoryService {
                 });
 
         checkAdminVersion(sp.getVersion(), request.getExpectedVersion());
-        Optional<StoreInventory> invOpt = storeInventoryRepository.findByStoreIdAndProductId(storeId, productId);
+        Optional<StoreInventory> invOpt = storeInventoryRepository.lockByStoreAndProduct(storeId, productId);
         int currentQty = invOpt.map(StoreInventory::getQuantityAvailable).orElse(0);
 
         // Rule: Quantity <= 0 cannot be sold

@@ -380,7 +380,7 @@ public class CounterLoyaltyService {
         if (rows.isEmpty()) return;
         var row = rows.getFirst();
         if (!"RESERVED".equals(row.get("state")) && !"CONFIRMED".equals(row.get("state"))) return;
-        if (!"COMPLETED".equals(state) && !"CANCELLED".equals(state) && !"MISSING".equals(state)) return;
+        if (!"COMPLETED".equals(state) && !"CANCELLED".equals(state) && !"MISSING".equals(state) && !"DELIVERY_FAILED".equals(state)) return;
         Wallet wallet = walletById(((Number) row.get("wallet_id")).longValue(), true);
         long spent = ((Number) row.get("points")).longValue();
         long earned = ((Number) row.get("earned_points")).longValue();

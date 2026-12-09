@@ -115,15 +115,14 @@ public class VoucherReservationService {
     public void settle(long orderId, Long customerId, String status, String eventId, String correlationId) {
         if (orderId <= 0 || customerId != null && customerId <= 0 || status == null || eventId != null && (eventId.isBlank() || eventId.length() > 160
                 || correlationId == null || !correlationId.matches("[A-Za-z0-9._-]{1,128}"))) throw new ApiException(ErrorCode.VALIDATION_ERROR);
-        if (!Set.of("PENDING_PAYMENT", "CONFIRMED", "PREPARING", "READY", "SHIPPING", "COMPLETED", "CANCELLED", "MISSING").contains(status))
+        if (!Set.of("PENDING_PAYMENT", "CONFIRMED", "PREPARING", "READY", "SHIPPING", "COMPLETED", "CANCELLED", "DELIVERY_FAILED", "MISSING").contains(status))
             throw new IllegalArgumentException("Invalid voucher settlement status");
         lockOrder(orderId);
-        if (Set.of("CANCELLED", "MISSING", "COMPLETED").contains(status))
-            jdbc.update("INSERT INTO promotion_service.voucher_reservations(order_id,customer_id,state) VALUES (?,?,'RELEASED') ON CONFLICT DO NOTHING", orderId, customerId);
         var rows = jdbc.queryForList("SELECT * FROM promotion_service.voucher_reservations WHERE order_id=? FOR UPDATE", orderId);
         if (rows.isEmpty()) return;
         var row = rows.getFirst();
-        if (!Objects.equals(row.get("customer_id"), customerId))
+        boolean alreadyReleasedByRecovery = row.get("customer_id") == null && "RELEASED".equals(row.get("state"));
+        if (!alreadyReleasedByRecovery && !Objects.equals(row.get("customer_id"), customerId))
             throw new ConflictException("Order owner mismatch");
         if (eventId != null) {
             int inserted = jdbc.update("INSERT INTO promotion_service.voucher_order_events(event_id,order_id,customer_id,status,correlation_id) VALUES (?,?,?,?,?) ON CONFLICT (event_id) DO NOTHING",
@@ -137,7 +136,7 @@ public class VoucherReservationService {
             }
         }
         if ("COMPLETED".equals(status)) finish(row, "COMPLETED", eventId, correlationId);
-        else if ("CANCELLED".equals(status) || "MISSING".equals(status)) finish(row, "RELEASED", eventId, correlationId);
+        else if ("CANCELLED".equals(status) || "MISSING".equals(status) || "DELIVERY_FAILED".equals(status)) finish(row, "RELEASED", eventId, correlationId);
         else jdbc.update("UPDATE promotion_service.voucher_reservations SET updated_at=now() WHERE order_id=? AND state='RESERVED'", orderId);
     }
 

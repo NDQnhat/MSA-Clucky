@@ -135,8 +135,33 @@ public class ProductService {
             }
         }
 
+        if (products.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> productIds = products.stream()
+                .map(Product::getId)
+                .filter(Objects::nonNull)
+                .toList();
+        Map<Long, List<ProductOption>> optionsByProductId = (!productIds.isEmpty() && optionRepository != null)
+                ? optionRepository.findByProductIdIn(productIds).stream()
+                        .filter(opt -> opt.getProduct() != null && opt.getProduct().getId() != null)
+                        .collect(Collectors.groupingBy(opt -> opt.getProduct().getId()))
+                : Map.of();
+        Map<Long, List<ProductTopping>> toppingsByProductId = (!productIds.isEmpty() && toppingRepository != null)
+                ? toppingRepository.findByProductIdIn(productIds).stream()
+                        .filter(top -> top.getProduct() != null && top.getProduct().getId() != null)
+                        .collect(Collectors.groupingBy(top -> top.getProduct().getId()))
+                : Map.of();
+
+        String lang = LocaleResolverHelper.currentRequestLang();
         return products.stream().map(p -> {
-            ProductDto.Response resp = toResponse(p);
+            ProductDto.Response resp = toResponse(
+                    p,
+                    lang,
+                    optionsByProductId.getOrDefault(p.getId(), List.of()),
+                    toppingsByProductId.getOrDefault(p.getId(), List.of())
+            );
             if (storeId != null) {
                 StoreProduct sp = storeProductMap.get(p.getId());
                 StoreInventory si = storeInventoryMap.get(p.getId());
@@ -169,7 +194,7 @@ public class ProductService {
         String trimmed = keyword != null && !keyword.trim().isEmpty() ? keyword.trim() : null;
         String cleanTag = tag != null && !tag.trim().isEmpty() ? tag.trim().toLowerCase(Locale.ROOT) : null;
         return list.stream().filter(p -> {
-            if (activeOnly && !Boolean.TRUE.equals(p.getIsActive())) {
+            if (activeOnly && (!Boolean.TRUE.equals(p.getIsActive()) || Boolean.FALSE.equals(p.getCategoryActive()))) {
                 return false;
             }
             if (categoryId != null && !categoryId.equals(p.getCategoryId())) {
@@ -215,6 +240,7 @@ public class ProductService {
                     .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy chi nhánh với mã: " + storeId));
             Optional<StoreProduct> spOpt = storeProductRepository.findByStoreIdAndProductId(storeId, id);
             Optional<StoreInventory> siOpt = storeInventoryRepository.findByStoreIdAndProductId(storeId, id);
+            siOpt.ifPresent(si -> resp.setInventoryVersion(si.getVersion()));
             boolean soldOut = spOpt.isEmpty() || siOpt.isEmpty()
                     || spOpt.map(sp -> Boolean.TRUE.equals(sp.getIsSoldOut())).orElse(false)
                     || siOpt.map(si -> si.getQuantityAvailable() <= 0).orElse(false);
@@ -432,6 +458,19 @@ public class ProductService {
     }
 
     public ProductDto.Response toResponse(Product p, String lang) {
+        List<ProductOption> options = (optionRepository != null && p.getId() != null)
+                ? optionRepository.findByProductId(p.getId())
+                : List.of();
+        List<ProductTopping> toppings = (toppingRepository != null && p.getId() != null)
+                ? toppingRepository.findByProductId(p.getId())
+                : List.of();
+        return toResponse(p, lang, options, toppings);
+    }
+
+    private ProductDto.Response toResponse(Product p,
+                                           String lang,
+                                           List<ProductOption> options,
+                                           List<ProductTopping> toppingsList) {
         ProductDto.Response r = new ProductDto.Response();
         r.setId(p.getId());
         r.setVersion(p.getVersion());
@@ -444,6 +483,7 @@ public class ProductService {
             r.setCategoryId(p.getCategory().getId());
             r.setCategoryName(p.getCategory().resolveName(lang));
             r.setCategoryNameI18n(p.getCategory().getName());
+            r.setCategoryActive(p.getCategory().getIsActive());
         }
         r.setDescription(p.resolveDescription(lang));
         r.setDescriptionI18n(p.getDescription());
@@ -458,7 +498,6 @@ public class ProductService {
 
         // Group options by canonical LocalizedText groupName
         Map<LocalizedText, List<ProductOption>> rawGroupMap = new LinkedHashMap<>();
-        List<ProductOption> options = optionRepository.findByProductId(p.getId());
         for (ProductOption opt : options) {
             rawGroupMap.computeIfAbsent(opt.getGroupName(), k -> new ArrayList<>()).add(opt);
         }
@@ -486,7 +525,6 @@ public class ProductService {
 
         // Toppings
         List<ProductDto.ToppingDto> toppings = new ArrayList<>();
-        List<ProductTopping> toppingsList = toppingRepository.findByProductId(p.getId());
         for (ProductTopping top : toppingsList) {
             toppings.add(new ProductDto.ToppingDto(
                     "top-" + top.getId(),
@@ -528,6 +566,7 @@ public class ProductService {
         copy.setKcal(src.getKcal());
         copy.setSpicyLevel(src.getSpicyLevel());
         copy.setIsActive(src.getIsActive());
+        copy.setCategoryActive(src.getCategoryActive());
         copy.setTags(src.getTags() != null ? new ArrayList<>(src.getTags()) : new ArrayList<>());
         copy.setIsAvailable(src.getIsAvailable());
         copy.setIsSoldOut(src.getIsSoldOut());

@@ -173,7 +173,7 @@ public class LoyaltyService {
         Long heldWalletId = ((Number) row.get("wallet_id")).longValue();
         LocalDate heldDate = ((java.sql.Timestamp) row.get("created_at")).toInstant().atZone(VIETNAM).toLocalDate();
         long version = ((Number) row.get("policy_version")).longValue();
-        if ("CANCELLED".equals(status) || "MISSING".equals(status)) {
+        if ("CANCELLED".equals(status) || "MISSING".equals(status) || "DELIVERY_FAILED".equals(status)) {
             jdbc.update("UPDATE promotion_service.member_points SET reserved_points=reserved_points-?,updated_at=now() WHERE customer_id=?", used, customerId);
             jdbc.update("UPDATE promotion_service.loyalty_daily_earn_usage SET held=held-? WHERE wallet_id=? AND local_date=?",
                     earned, heldWalletId, heldDate);
@@ -207,14 +207,16 @@ public class LoyaltyService {
         }
         jdbc.update("UPDATE promotion_service.loyalty_orders SET state=?,updated_at=now() WHERE order_id=?", status, orderId);
     }
-    public record PendingOrder(long orderId, Long customerId) {}
+    public record PendingOrder(long orderId, Long customerId, boolean counterOrder) {}
     public List<PendingOrder> pending() {
         return jdbc.query("""
-                SELECT order_id,customer_id FROM promotion_service.loyalty_orders
+                SELECT order_id,customer_id,(authentication_method IS NOT NULL) AS counter_order
+                FROM promotion_service.loyalty_orders
                 WHERE state IN ('RESERVED','CONFIRMED') AND updated_at < now()-interval '5 minutes'
                 ORDER BY updated_at,order_id LIMIT 100
                 """,
-                (row, index) -> new PendingOrder(row.getLong("order_id"), row.getObject("customer_id", Long.class)));
+                (row, index) -> new PendingOrder(row.getLong("order_id"),
+                        row.getObject("customer_id", Long.class), row.getBoolean("counter_order")));
     }
     private void entry(long customerId, long orderId, long change, long balance, String type, String action, long version, String eventId, String correlationId) {
         jdbc.update("""

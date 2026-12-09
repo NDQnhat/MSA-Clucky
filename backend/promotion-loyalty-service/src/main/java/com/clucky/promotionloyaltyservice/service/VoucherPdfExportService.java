@@ -45,7 +45,12 @@ public class VoucherPdfExportService {
     private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
             .withZone(VIETNAM_ZONE);
-    private static final DecimalFormat CURRENCY_FMT = new DecimalFormat("#,##0", DecimalFormatSymbols.getInstance(Locale.US));
+    private static final ThreadLocal<DecimalFormat> CURRENCY_FMT = ThreadLocal.withInitial(
+            () -> new DecimalFormat("#,##0", DecimalFormatSymbols.getInstance(Locale.US)));
+
+    private static String formatCurrency(BigDecimal value) {
+        return CURRENCY_FMT.get().format(value);
+    }
 
     private static final Color CLUCKY_ESPRESSO = new Color(0x16, 0x10, 0x0D);
     private static final Color CLUCKY_CREAM = new Color(0xF5, 0xED, 0xE0);
@@ -228,7 +233,7 @@ public class VoucherPdfExportService {
         discountFont.setColor(CLUCKY_WINE);
         String discountText = "PERCENT".equalsIgnoreCase(model.campaignType())
                 ? (isEn ? "SAVE " : "GIẢM ") + model.discountValue().stripTrailingZeros().toPlainString() + "%"
-                : (isEn ? "SAVE " : "GIẢM ") + CURRENCY_FMT.format(model.discountValue()) + " đ";
+                : (isEn ? "SAVE " : "GIẢM ") + formatCurrency(model.discountValue()) + " đ";
         PdfPCell discountCell = new PdfPCell(new Phrase(discountText, discountFont));
         discountCell.setBorder(Rectangle.NO_BORDER);
         discountCell.setPadding(2f);
@@ -244,11 +249,11 @@ public class VoucherPdfExportService {
         Font termFont = Liberation.SANS.create(8);
         termFont.setColor(CLUCKY_MUTED);
         String minOrderText = model.minOrderAmount() != null && model.minOrderAmount().signum() > 0
-                ? CURRENCY_FMT.format(model.minOrderAmount()) + " đ"
+                ? formatCurrency(model.minOrderAmount()) + " đ"
                 : "0 đ";
         String maxDiscountText = "PERCENT".equalsIgnoreCase(model.campaignType())
                 && model.maxDiscount() != null && model.maxDiscount().signum() > 0
-                ? (isEn ? " · Max " : " · Tối đa ") + CURRENCY_FMT.format(model.maxDiscount()) + " đ"
+                ? (isEn ? " · Max " : " · Tối đa ") + formatCurrency(model.maxDiscount()) + " đ"
                 : "";
         PdfPCell minCell = new PdfPCell(new Phrase(
                 sanitizeText((isEn ? "Min order: " : "Đơn tối thiểu: ") + minOrderText + maxDiscountText), termFont));

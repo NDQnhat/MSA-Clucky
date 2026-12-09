@@ -128,10 +128,21 @@ public class StoreService {
     }
 
     public StoreDto.Response updateOperation(Long id, StoreDto.OperationRequest request) {
-        if (com.clucky.catalogstoreservice.config.CurrentActor.require().role() == com.clucky.catalogstoreservice.dto.Role.ADMIN || request.getExpectedVersion() != null)
+        var actor = com.clucky.catalogstoreservice.config.CurrentActor.require();
+        if (actor.role() == com.clucky.catalogstoreservice.dto.Role.ADMIN || request.getExpectedVersion() != null)
             events.expect("stores", id, request.getExpectedVersion());
         Store store = storeRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy chi nhánh với mã: " + id));
+        if (actor.role() != com.clucky.catalogstoreservice.dto.Role.ADMIN) {
+            if (store.getStatus() == StoreStatus.INACTIVE) {
+                throw new com.clucky.catalogstoreservice.exception.ApiException(com.clucky.catalogstoreservice.exception.ErrorCode.FORBIDDEN,
+                        "Chỉ quản trị viên hệ thống mới có thể kích hoạt lại chi nhánh đã ngừng hoạt động.");
+            }
+            if (request.getStatus() != null && StoreStatus.fromString(request.getStatus()) == StoreStatus.INACTIVE) {
+                throw new com.clucky.catalogstoreservice.exception.ApiException(com.clucky.catalogstoreservice.exception.ErrorCode.FORBIDDEN,
+                        "Chỉ quản trị viên hệ thống mới có thể vô hiệu hóa chi nhánh.");
+            }
+        }
 
         ensureReady(store, request.getStatus() == null ? store.getStatus().name() : request.getStatus());
         if (request.getOpenTime() != null) store.setOpenTime(parseTime(request.getOpenTime()));
