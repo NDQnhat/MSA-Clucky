@@ -41,7 +41,13 @@ public class PaymentClient {
             String reason
     ) {}
 
+    public record CounterActivityStatus(boolean started, boolean resettable) {}
+
     public boolean hasCounterActivity(Long orderId) {
+        return counterActivityStatus(orderId).started();
+    }
+
+    public CounterActivityStatus counterActivityStatus(Long orderId) {
         try {
             @SuppressWarnings("unchecked")
             var result = restClient.get()
@@ -50,7 +56,8 @@ public class PaymentClient {
                     .retrieve().body(java.util.Map.class);
             if (result == null || !(result.get("started") instanceof Boolean started))
                 throw new ApiException(ErrorCode.UPSTREAM_ERROR);
-            return started;
+            boolean resettable = Boolean.TRUE.equals(result.get("resettable"));
+            return new CounterActivityStatus(started, resettable);
         } catch (Exception failure) {
             throw failure(failure);
         }

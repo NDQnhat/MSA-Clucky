@@ -99,6 +99,20 @@ public class CartService {
 
         String itemKey = item.generateItemKey();
         item.setItemKey(itemKey);
+        if (item.getStoreId() != null) {
+            Map<Object, Object> currentEntries = redisTemplate.opsForHash().entries(cartKey);
+            if (currentEntries != null && !currentEntries.isEmpty()) {
+                for (Object val : currentEntries.values()) {
+                    try {
+                        CartItemDto existingEntry = objectMapper.readValue(val.toString(), CartItemDto.class);
+                        if (existingEntry.getStoreId() != null && !item.getStoreId().equals(existingEntry.getStoreId())) {
+                            redisTemplate.delete(cartKey);
+                            break;
+                        }
+                    } catch (JsonProcessingException ignored) { }
+                }
+            }
+        }
         Object existingJsonObj = redisTemplate.opsForHash().get(cartKey, itemKey);
         try {
             if (existingJsonObj != null) {

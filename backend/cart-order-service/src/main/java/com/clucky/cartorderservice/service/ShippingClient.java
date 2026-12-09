@@ -32,7 +32,7 @@ public class ShippingClient {
             if (result != null && Set.of("OK", "LOCATION_REQUIRED", "STORE_LOCATION_MISSING", "RADIUS_NOT_CONFIGURED",
                     "OUT_OF_RANGE", "FEE_NOT_CONFIGURED").contains(result.reason() == null ? "" : result.reason())) {
                 if (!result.available()) return result;
-                if ("OK".equals(result.reason()) && result.fee() != null && result.fee().signum() > 0
+                if ("OK".equals(result.reason()) && result.fee() != null && result.fee().signum() >= 0
                         && result.fee().scale() <= 0 && result.fee().compareTo(new BigDecimal("999999999999")) <= 0
                         && result.radiusKm() != null && result.radiusKm().signum() > 0 && result.distanceKm() != null
                         && Double.isFinite(result.distanceKm()) && result.distanceKm() >= 0

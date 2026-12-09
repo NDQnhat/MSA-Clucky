@@ -18,7 +18,7 @@ public interface RefundRequestRepository extends JpaRepository<RefundRequest, Lo
     @Query("SELECT refund.id FROM RefundRequest refund WHERE refund.paymentOperation IS NOT NULL AND refund.paymentRetryAt<=CURRENT_TIMESTAMP ORDER BY refund.paymentRetryAt,refund.id")
     List<Long> pendingConfirmations(Pageable pageable);
 
-    @Query("SELECT refund.id FROM RefundRequest refund WHERE refund.status='PENDING' AND refund.paymentOperation IS NULL "
+    @Query("SELECT refund.id FROM RefundRequest refund WHERE refund.status IN ('PENDING','APPROVED') AND refund.paymentOperation IS NULL "
             + "AND refund.paymentError IS NULL AND refund.createdAt<:before AND (refund.paymentRetryAt IS NULL OR refund.paymentRetryAt<=CURRENT_TIMESTAMP) ORDER BY refund.id")
     List<Long> untrackedReservations(@Param("before") java.time.Instant before, Pageable pageable);
 

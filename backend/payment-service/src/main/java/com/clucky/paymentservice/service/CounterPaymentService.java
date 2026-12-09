@@ -133,6 +133,10 @@ public class CounterPaymentService {
             }
 
             cashTendered = request.cashTendered() != null ? request.cashTendered() : cashAmount;
+            // If an older client sent the exact unrounded totalDue on a round-up cash order, accept it as exact rounded cash.
+            if (cashTendered.compareTo(request.totalDue()) == 0 && roundingDifference.signum() > 0) {
+                cashTendered = cashAmount;
+            }
             if (cashTendered.compareTo(cashAmount) < 0) {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR, "Tiền khách đưa không đủ so với số tiền cần thanh toán");
             }
@@ -349,12 +353,16 @@ public class CounterPaymentService {
 
         // Customer QR payments and accepted COD collections belong to this store and
         // day even though they do not create a counter receipt.
-        BigDecimal onlineTransfers = jdbc.queryForObject(
-                "SELECT coalesce(sum(amount),0) FROM payment_service.payments "
+        var onlineTransferStats = jdbc.queryForMap(
+                "SELECT coalesce(sum(CASE WHEN received_amount > 0 THEN received_amount ELSE amount END),0) AS total_bank, "
+                        + "count(*) FILTER (WHERE NOT pos_order) AS online_count "
+                        + "FROM payment_service.payments "
                         + "WHERE store_id=? AND live_payment AND method='BANK_TRANSFER' AND status='PAID' "
                         + "AND paid_at>=? AND paid_at<?",
-                BigDecimal.class, effectiveStoreId, java.sql.Timestamp.from(start), java.sql.Timestamp.from(end));
+                effectiveStoreId, java.sql.Timestamp.from(start), java.sql.Timestamp.from(end));
+        BigDecimal onlineTransfers = (BigDecimal) onlineTransferStats.get("total_bank");
         totalBankReconciled = totalBankReconciled.add(onlineTransfers == null ? BigDecimal.ZERO : onlineTransfers);
+        transactionCount += ((Number) onlineTransferStats.get("online_count")).longValue();
 
         // Live POS payments have a bank-confirmed payment row, not a manual
         // counter receipt. Include their staff-attested cash leg once, only

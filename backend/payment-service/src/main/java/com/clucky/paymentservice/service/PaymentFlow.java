@@ -184,13 +184,23 @@ public class PaymentFlow {
         if (!existing.isEmpty()) {
             Payment previous = existing.getFirst();
             authorize(previous);
-            if (!previous.posOrder() || !previous.orderCode().equals(order.orderCode())
-                    || previous.storeId() != order.storeId() || previous.customerId() != null
-                    || previous.amount().compareTo(bankAmount) != 0
-                    || previous.counterCashAmount().compareTo(cashAmount) != 0) {
-                throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Yêu cầu chuyển khoản khác với phiên đã tạo");
+            boolean expiredUnfunded = previous.posOrder()
+                    && "PENDING".equals(previous.status())
+                    && previous.received().signum() == 0
+                    && previous.expiresAt() != null
+                    && !previous.expiresAt().isAfter(Instant.now());
+            if (expiredUnfunded) {
+                jdbc.update("UPDATE payment_service.payments SET live_payment=false,status='EXPIRED',closed_reason='EXPIRED',version=version+1 WHERE id=?",
+                        previous.id());
+            } else {
+                if (!previous.posOrder() || !previous.orderCode().equals(order.orderCode())
+                        || previous.storeId() != order.storeId() || previous.customerId() != null
+                        || previous.amount().compareTo(bankAmount) != 0
+                        || previous.counterCashAmount().compareTo(cashAmount) != 0) {
+                    throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Yêu cầu chuyển khoản khác với phiên đã tạo");
+                }
+                return summarize(previous);
             }
-            return summarize(previous);
         }
         if (!configured || !counterEnabled) {
             throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE, "SePay POS chưa được bật hoặc cấu hình");
@@ -199,10 +209,10 @@ public class PaymentFlow {
                 || !Set.of("CONFIRMED", "PREPARING", "READY", "SHIPPING").contains(order.status())) {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn POS không còn chờ thanh toán");
         }
-        if (order.expiresAt() != null && !order.expiresAt().isAfter(Instant.now())
-                || !jdbc.queryForList("SELECT order_id FROM payment_service.order_snapshots "
+        if (!jdbc.queryForList("SELECT order_id FROM payment_service.order_snapshots "
                     + "WHERE order_id=? AND status='CANCELLED'", Long.class, orderId).isEmpty()
-                || !jdbc.queryForList("SELECT id FROM payment_service.payments WHERE order_id=?", Long.class, orderId).isEmpty()
+                || !jdbc.queryForList("SELECT id FROM payment_service.payments WHERE order_id=? "
+                    + "AND (live_payment OR received_amount > 0 OR status IN ('PAID','COLLECTED','REFUNDED'))", Long.class, orderId).isEmpty()
                 || !jdbc.queryForList("SELECT id FROM payment_service.collections WHERE order_id=? "
                     + "AND status IN ('PENDING','ACCEPTED')", java.util.UUID.class, orderId).isEmpty()
                 || !jdbc.queryForList("SELECT id FROM payment_service.counter_payment_receipts WHERE order_id=? "
@@ -404,12 +414,14 @@ public class PaymentFlow {
             jdbc.update("INSERT INTO payment_service.order_snapshots(order_id,status,updated_at) VALUES (?,'CANCELLED',?) "
                     + "ON CONFLICT(order_id) DO UPDATE SET status='CANCELLED',updated_at=EXCLUDED.updated_at", orderId, Timestamp.from(event.occurredAt()));
             if (!matches.isEmpty()) {
+                boolean alreadyPaidOnOrder = Set.of("PAID", "COLLECTED", "REFUNDED").contains(payload.path("paymentStatus").asText());
                 String reason = payload.path("paymentExpired").asBoolean(false) ? "EXPIRED" : "CANCELLED";
-                jdbc.update("UPDATE payment_service.payments SET closed_reason=?,status=CASE WHEN status IN ('PAID','COLLECTED','REFUNDED') THEN status ELSE ? END WHERE id=?",
-                        reason, reason, matches.getFirst().id());
-                if (!matches.getFirst().posOrder() && "PENDING".equals(matches.getFirst().status())
-                        && !Set.of("PAID","COLLECTED","REFUNDED").contains(payload.path("paymentStatus").asText())) {
-                    failed(matches.getFirst(), reason);
+                if (!alreadyPaidOnOrder) {
+                    jdbc.update("UPDATE payment_service.payments SET closed_reason=?,status=CASE WHEN status IN ('PAID','COLLECTED','REFUNDED') THEN status ELSE ? END WHERE id=?",
+                            reason, reason, matches.getFirst().id());
+                    if (!matches.getFirst().posOrder() && "PENDING".equals(matches.getFirst().status())) {
+                        failed(matches.getFirst(), reason);
+                    }
                 }
             }
             return;
@@ -428,12 +440,15 @@ public class PaymentFlow {
             throw new IllegalArgumentException("Payment decision mismatch");
         }
         if ("ACCEPTED".equals(decision)) {
-            // A delayed ACCEPTED event must never reopen a payment already closed by cancellation or expiry.
-            if (jdbc.update("UPDATE payment_service.payments SET status='PAID',paid_at=now() WHERE id=? AND paid_at IS NULL AND status='PENDING' AND closed_reason IS NULL", payment.id()) > 0) {
+            if (jdbc.update("UPDATE payment_service.payments SET status='PAID',paid_at=now(),closed_reason=NULL WHERE id=? AND paid_at IS NULL AND status IN ('PENDING','CANCELLED') AND status<>'REFUNDED'", payment.id()) > 0) {
+                BigDecimal excess = payment.received().subtract(payment.amount()).max(BigDecimal.ZERO);
                 var notification = mapper.createObjectNode().put("paymentId", payment.id()).put("orderId", orderId)
                         .put("orderCode", payment.orderCode()).put("storeId", payment.storeId())
                         .put("amount", payment.amount().add(payment.counterCashAmount()))
                         .put("totalAmount", payment.amount().add(payment.counterCashAmount()))
+                        .put("receivedAmount", payment.received())
+                        .put("excessAmount", excess)
+                        .put("reconciliationStatus", "RECONCILED")
                         .put("status", payment.counterCashAmount().signum() > 0 ? "COLLECTED" : "PAID");
                 if (payment.posOrder()) {
                     notification.put("orderSource", "COUNTER").put("bankAmount", payment.amount())
@@ -479,6 +494,24 @@ public class PaymentFlow {
                 + "discrepancy_amount=0,version=version+1,updated_at=now() WHERE collection_id=? AND status='PENDING_RECONCILIATION' AND bank_tx_id IS NULL",
                 receipt.get("bank_tx_id"), receipt.get("amount"), collection.get("id"));
         jdbc.update("UPDATE payment_service.collections SET version=version+1 WHERE id=?",collection.get("id"));
+        BigDecimal cashAmt = collection.get("cash_amount") instanceof BigDecimal c ? c : BigDecimal.ZERO;
+        BigDecimal transferAmt = (BigDecimal) receipt.get("amount");
+        var reconciledEvent = mapper.createObjectNode()
+                .put("orderId", orderId)
+                .put("orderCode", String.valueOf(collection.get("order_code")))
+                .put("storeId", ((Number) collection.get("store_id")).longValue())
+                .put("amount", cashAmt.add(transferAmt))
+                .put("totalAmount", cashAmt.add(transferAmt))
+                .put("cashAmount", cashAmt)
+                .put("bankAmount", transferAmt)
+                .put("reconciliationStatus", "RECONCILED")
+                .put("reconciled", true)
+                .put("paymentMethod", cashAmt.signum() > 0 ? "MIXED" : "BANK_TRANSFER")
+                .put("outcome", "RECONCILED");
+        if (collection.get("customer_id") instanceof Number cid) {
+            reconciledEvent.put("customerId", cid.longValue());
+        }
+        enqueue("payment.confirmed", orderId, reconciledEvent);
     }
 
     private void lockOrder(long orderId) { jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "payment-order:" + orderId); }

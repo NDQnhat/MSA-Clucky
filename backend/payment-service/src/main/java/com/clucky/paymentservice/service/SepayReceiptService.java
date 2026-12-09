@@ -210,14 +210,22 @@ public class SepayReceiptService {
                 evidence = json(mapper.createObjectNode().put("source", "TRANSFER_CONTENT").put("classifiedAt", Instant.now().toString()));
             }
         }
-        if (initial) {
+        boolean emptyBankScope = false;
+        if (!initial) {
+            Object scopeArr = receipt.get("bank_store_ids");
+            emptyBankScope = scopeArr == null || "{}".equals(scopeArr.toString());
+        }
+        if (initial || emptyBankScope) {
             List<Long> stores = jdbc.queryForList("SELECT DISTINCT assignment.store_id FROM payment_service.store_bank_accounts assignment "
                     + "JOIN payment_service.bank_accounts_config bank ON bank.id=assignment.bank_account_id "
                     + "WHERE bank.account_no=? AND bank.is_active AND ?<>'' AND ? IN "
                     + "(regexp_replace(upper(bank.bank_name),'[^A-Z0-9]','','g'),regexp_replace(upper(bank.bank_code),'[^A-Z0-9]','','g')) ORDER BY assignment.store_id",
                     Long.class, receipt.get("bank_account"), gateway, gateway);
-            jdbc.update("UPDATE payment_service.bank_transactions SET bank_store_ids=string_to_array(?,',')::bigint[],bank_scope_source='RECEIVED_SNAPSHOT' WHERE id=?",
-                    stores.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")), receipt.get("id"));
+            if (!stores.isEmpty() || initial) {
+                jdbc.update("UPDATE payment_service.bank_transactions SET bank_store_ids=string_to_array(?,',')::bigint[],bank_scope_source=? WHERE id=?",
+                        stores.stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")),
+                        initial ? "RECEIVED_SNAPSHOT" : "RECOVERED_SNAPSHOT", receipt.get("id"));
+            }
         }
         jdbc.update("UPDATE payment_service.bank_transactions SET status=?,reason=?,candidate_payment_id=?,candidate_order_code=?,"
                         + "classified_store_id=?,classification_evidence=coalesce(?::jsonb,classification_evidence),recheck_after=now()+interval '2 seconds' "
@@ -334,10 +342,11 @@ public class SepayReceiptService {
                     + CLASSIFIED_STORE + " IS NULL AND receipt.webhook_fingerprint IS NOT NULL AND receipt.sub_account='' "
                     + "AND receipt.reason='REFERENCE_NOT_FOUND' AND receipt.bank_store_ids @> ARRAY[?]::bigint[]))";
             parameters.add(actor.storeId()); parameters.add(actor.storeId());
-        }
-        if (requestedStore != null) {
-            where += " AND " + CLASSIFIED_STORE + "=?";
-            parameters.add(requestedStore);
+        } else if (requestedStore != null) {
+            where += " AND (" + CLASSIFIED_STORE + "=? OR ("
+                    + CLASSIFIED_STORE + " IS NULL AND receipt.webhook_fingerprint IS NOT NULL AND receipt.sub_account='' "
+                    + "AND receipt.reason='REFERENCE_NOT_FOUND' AND receipt.bank_store_ids @> ARRAY[?]::bigint[]))";
+            parameters.add(requestedStore); parameters.add(requestedStore);
         }
         return where;
     }

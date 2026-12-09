@@ -151,9 +151,19 @@ public class CartController {
         } else if (guestSessionHeader != null && !guestSessionHeader.isBlank()) {
             guestSessionId = guestSessionHeader.trim();
         } else {
-            var session = request.getSession(false);
-            if (session != null) {
-                guestSessionId = session.getId();
+            if (request.getCookies() != null) {
+                for (jakarta.servlet.http.Cookie cookie : request.getCookies()) {
+                    if ("clucky_guest_session".equals(cookie.getName()) && cookie.getValue() != null && !cookie.getValue().isBlank()) {
+                        guestSessionId = cookie.getValue().trim();
+                        break;
+                    }
+                }
+            }
+            if (guestSessionId == null) {
+                var session = request.getSession(false);
+                if (session != null) {
+                    guestSessionId = session.getId();
+                }
             }
         }
 

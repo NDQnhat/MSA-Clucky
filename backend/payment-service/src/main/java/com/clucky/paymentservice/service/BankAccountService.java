@@ -57,7 +57,11 @@ public class BankAccountService {
         var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build());
         factory.setReadTimeout(Duration.ofSeconds(5));
         this.catalog = builder.requestFactory(factory).build();
-        this.keyConfigured = !key.isBlank();
+        String normalizedKey = key == null ? "" : key.trim().toLowerCase(Locale.ROOT);
+        this.keyConfigured = !normalizedKey.isEmpty()
+                && !normalizedKey.contains("replace-")
+                && !normalizedKey.contains("placeholder")
+                && !normalizedKey.contains("change-me");
     }
 
     @Transactional(readOnly = true)

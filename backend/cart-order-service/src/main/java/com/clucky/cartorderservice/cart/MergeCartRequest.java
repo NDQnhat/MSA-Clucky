@@ -1,9 +1,11 @@
 package com.clucky.cartorderservice.cart;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class MergeCartRequest {
+    @JsonAlias({"guestSessionId", "guest_session_id"})
     private String sessionId;
 
     public MergeCartRequest() {}

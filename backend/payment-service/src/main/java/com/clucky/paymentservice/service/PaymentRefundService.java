@@ -25,33 +25,44 @@ public class PaymentRefundService {
     @Transactional(readOnly = true)
     public EligibleRefundQueryResponse getEligibleRefund(Long orderId, BigDecimal orderAmount) {
         if (orderId == null || orderId <= 0) throw new ApiException(ErrorCode.VALIDATION_ERROR);
-        var payments = jdbc.queryForList("SELECT id,amount,method,status,closed_reason,order_code FROM payment_service.payments WHERE order_id=?", orderId);
+        var payments = jdbc.queryForList(
+                "SELECT id,amount,counter_cash_amount,pos_order,method,status,closed_reason,order_code FROM payment_service.payments WHERE order_id=?",
+                orderId);
         if (payments.isEmpty()) return unavailable("No payment ledger");
-        BigDecimal total = (BigDecimal) payments.getFirst().get("amount");
-        if (total == null || total.signum() <= 0 || orderAmount != null && total.compareTo(orderAmount) != 0
-                || payments.stream().anyMatch(payment -> !"BANK_TRANSFER".equals(payment.get("method"))
-                || "EXPIRED".equals(payment.get("status")) || "REFUNDED".equals(payment.get("status")) || "EXPIRED".equals(payment.get("closed_reason"))
-                || total.compareTo((BigDecimal) payment.get("amount")) != 0)) return unavailable("Payment scope is not eligible");
-        Boolean deferred = jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM payment_service.collections WHERE order_id=? "
-                + "AND (status='PENDING' OR (status='ACCEPTED' AND cash_amount>0)))", Boolean.class, orderId);
-        if (Boolean.TRUE.equals(deferred)) return unavailable("Cash, mixed or unsettled collection is deferred");
+        if (payments.stream().anyMatch(payment -> !"BANK_TRANSFER".equals(payment.get("method"))
+                || "REFUNDED".equals(payment.get("status")))) {
+            return unavailable("Payment scope is not eligible");
+        }
+        if (orderAmount != null && orderAmount.signum() > 0) {
+            boolean matchesAny = payments.stream().anyMatch(payment -> {
+                BigDecimal bankPart = (BigDecimal) payment.get("amount");
+                BigDecimal cashPart = payment.get("counter_cash_amount") instanceof BigDecimal c ? c : BigDecimal.ZERO;
+                return bankPart != null && (bankPart.compareTo(orderAmount) == 0 || bankPart.add(cashPart).compareTo(orderAmount) == 0);
+            });
+            if (!matchesAny) return unavailable("Payment scope is not eligible");
+        }
+        Boolean pendingCollection = jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM payment_service.collections WHERE order_id=? AND status='PENDING')",
+                Boolean.class, orderId);
+        if (Boolean.TRUE.equals(pendingCollection)) return unavailable("Unsettled collection is pending");
         BigDecimal received = jdbc.queryForObject("""
                 SELECT coalesce(sum(receipt.amount),0) FROM payment_service.bank_transactions receipt
                 WHERE receipt.transfer_direction='in' AND receipt.webhook_fingerprint IS NOT NULL
-                  AND (receipt.conflict_count=0 OR receipt.conflict_reviewed) AND receipt.status='MATCHED'
+                  AND (receipt.conflict_count=0 OR receipt.conflict_reviewed)
+                  AND receipt.status IN ('MATCHED', 'LATE_RECEIPT')
                   AND (receipt.payment_id IN (SELECT id FROM payment_service.payments WHERE order_id=?)
                     OR receipt.collection_id IN (SELECT id FROM payment_service.collections
-                       WHERE order_id=? AND status='ACCEPTED' AND cash_amount=0))
+                       WHERE order_id=? AND status='ACCEPTED'))
                   AND (receipt.payment_id IS NULL OR receipt.payment_id IN (SELECT id FROM payment_service.payments WHERE order_id=?))
                   AND (receipt.collection_id IS NULL OR receipt.collection_id IN (SELECT id FROM payment_service.collections
-                       WHERE order_id=? AND status='ACCEPTED' AND cash_amount=0))
+                       WHERE order_id=? AND status='ACCEPTED'))
                 """, BigDecimal.class, orderId, orderId, orderId, orderId);
         BigDecimal held = reservations.findActiveByOrderId(orderId).stream().map(RefundReservation::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal eligible = received.compareTo(total) >= 0 ? total : BigDecimal.ZERO;
+        BigDecimal eligible = received != null && received.signum() > 0 ? received : BigDecimal.ZERO;
         BigDecimal remaining = eligible.subtract(held).max(BigDecimal.ZERO);
         return new EligibleRefundQueryResponse(remaining.signum() > 0, received, eligible, held, remaining,
-                remaining.signum() > 0 ? "Eligible allocated bank receipts; excess excluded" : "No eligible unreserved receipts");
+                remaining.signum() > 0 ? "Eligible verified bank receipts (includes late, partial, and split bank legs)" : "No eligible unreserved receipts");
     }
 
     private EligibleRefundQueryResponse unavailable(String reason) {

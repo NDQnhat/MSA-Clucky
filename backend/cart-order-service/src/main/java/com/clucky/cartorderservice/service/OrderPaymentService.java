@@ -124,11 +124,10 @@ public class OrderPaymentService {
                 || order.getTotalAmount() == null || order.getTotalAmount().signum() <= 0) {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn POS không còn chờ chuyển khoản");
         }
-        if (order.getPaymentExpiresAt() == null) {
+        if (order.getPaymentExpiresAt() == null || !order.getPaymentExpiresAt().isAfter(Instant.now())) {
+            // Allow staff to re-open a fresh QR session when the previous POS QR expired without settlement.
             order.setPaymentExpiresAt(Instant.now().plus(ttl).truncatedTo(ChronoUnit.MILLIS));
-        }
-        if (!order.getPaymentExpiresAt().isAfter(Instant.now())) {
-            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Mã thanh toán POS đã hết hạn");
+            orders.saveAndFlush(order);
         }
         return session(order);
     }

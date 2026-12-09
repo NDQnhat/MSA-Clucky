@@ -18,6 +18,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.*;
+import java.util.stream.Collectors;
 
 @Service
 public class RefundRequestService {
@@ -90,15 +91,15 @@ public class RefundRequestService {
                 && "DELIVERY".equals(order.getType())
                 && "BANK_TRANSFER".equals(order.getPaymentMethod())
                 && "PAID".equals(order.getPaymentStatus())) {
-            // Only a terminal outcome from the Shipping Service makes a paid failed delivery refundable.
             return histories.findByOrderIdOrderByCreatedAtAsc(order.getId()).stream()
                     .filter(entry -> "DELIVERY_FAILED".equals(entry.getToStatus())
                             && "SHIPPING".equals(entry.getFromStatus())
-                            && "SHIPPING_SIMULATOR".equals(entry.getChangedRole()))
+                            && Set.of("SHIPPING_SIMULATOR", "STORE_MANAGER", "ADMIN").contains(entry.getChangedRole()))
                     .findFirst().orElseThrow(() -> new ApiException(ErrorCode.REFUND_NOT_ELIGIBLE));
         }
-        if (!"CANCELLED".equals(order.getStatus()) || !"BANK_TRANSFER".equals(order.getPaymentMethod())
-                || order.getCollectionMethod() != null && !"BANK_TRANSFER".equals(order.getCollectionMethod()))
+        if (!"CANCELLED".equals(order.getStatus())
+                || !Set.of("BANK_TRANSFER", "SPLIT").contains(order.getPaymentMethod())
+                || (order.getCollectionMethod() != null && !Set.of("BANK_TRANSFER", "MIXED").contains(order.getCollectionMethod())))
             throw new ApiException(ErrorCode.REFUND_NOT_ELIGIBLE);
         var history = histories.findByOrderIdOrderByCreatedAtAsc(order.getId());
         var prepared = Set.of("PREPARING", "READY", "SHIPPING", "COMPLETED");
@@ -107,7 +108,8 @@ public class RefundRequestService {
         var cancelled = history.stream().filter(entry -> "CANCELLED".equals(entry.getToStatus())).findFirst()
                 .orElseThrow(() -> new ApiException(ErrorCode.REFUND_NOT_ELIGIBLE));
         if (cancelled.getFromStatus() == null || !List.of("PENDING_PAYMENT", "CONFIRMED").contains(cancelled.getFromStatus())
-                || cancelled.getChangedRole() == null || !Set.of("CUSTOMER", "ADMIN", "STORE_MANAGER", "STAFF").contains(cancelled.getChangedRole()))
+                || cancelled.getChangedRole() == null
+                || !Set.of("CUSTOMER", "ADMIN", "STORE_MANAGER", "STAFF", "SYSTEM_SAGA").contains(cancelled.getChangedRole()))
             throw new ApiException(ErrorCode.REFUND_NOT_ELIGIBLE);
         return cancelled;
     }
@@ -135,12 +137,12 @@ public class RefundRequestService {
 
     @Transactional
     public CreatedRefund createRefundRequest(CreateRefundRequest request) {
-        if (CurrentActor.require().role() != Role.CUSTOMER) throw new ApiException(ErrorCode.FORBIDDEN);
+        var actor = role(true);
         if (request == null || request.orderId() == null || request.orderId() <= 0 || request.reason() == null || request.reason().isBlank())
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         var order = orders.lockById(request.orderId()).orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
         scope(order, true);
-        if (!order.isCustomerEmailVerified() && CurrentActor.require().role() == Role.CUSTOMER) {
+        if (!order.isCustomerEmailVerified() && actor.role() == Role.CUSTOMER && order.getCustomerId() != null) {
             String customerEmail = profiles.currentCustomerEmail(order.getCustomerId());
             if (customerEmail != null) {
                 order.setCustomerEmail(customerEmail);
@@ -192,15 +194,16 @@ public class RefundRequestService {
                 || request.bankAccountName() == null || request.bankAccountName().trim().isBlank())
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         var eligible = payments.getEligibleRefund(order.getId(), order.getTotalAmount());
-        if (eligible == null || !eligible.eligible() || eligible.refundableAmount() == null || order.getTotalAmount().signum() <= 0
-                || eligible.refundableAmount().compareTo(order.getTotalAmount()) < 0)
+        if (eligible == null || !eligible.eligible() || eligible.refundableAmount() == null
+                || eligible.refundableAmount().signum() <= 0)
             throw new ApiException(ErrorCode.REFUND_NOT_ELIGIBLE);
+        BigDecimal refundAmount = eligible.refundableAmount();
         String bankName = request.bankName() != null && !request.bankName().isBlank()
                 ? request.bankName().trim()
                 : request.bankBin();
         var refund = new RefundRequest();
         refund.setOrderId(order.getId()); refund.setCustomerId(order.getCustomerId());
-        refund.setAmount(order.getTotalAmount()); refund.setReason(request.reason().trim());
+        refund.setAmount(refundAmount); refund.setReason(request.reason().trim());
         refund.setStatus("PENDING"); refund.setCancellationReasonSnapshot(cancelled.getReason());
         refund.setCancellationStatusSnapshot(cancelled.getFromStatus());
         refund.setBankName(bankName);
@@ -224,7 +227,29 @@ public class RefundRequestService {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         Page<RefundRequest> page = refunds.findRefundRequests(actor.role() == Role.CUSTOMER ? actor.userId() : customerId,
                 orderId, actor.role() == Role.CUSTOMER ? requestedStoreId : access.effectiveStore(requestedStoreId), cleanStatus, pageable);
-        return PageResponse.from(page.map(refund -> DomainMapper.toResponse(refund, order(refund), List.of())));
+        List<RefundRequest> content = page.getContent();
+        if (content.isEmpty()) {
+            return PageResponse.from(page.map(refund -> DomainMapper.toResponse(refund, null, List.of())));
+        }
+        Set<Long> orderIds = content.stream()
+                .map(RefundRequest::getOrderId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, Order> ordersById = orderIds.isEmpty()
+                ? Map.of()
+                : orders.findAllById(orderIds).stream()
+                        .filter(o -> o.getId() != null)
+                        .collect(Collectors.toMap(Order::getId, o -> o, (first, second) -> first));
+        return PageResponse.from(page.map(refund -> {
+            Order order = ordersById.get(refund.getOrderId());
+            if (order == null) {
+                throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
+            }
+            if (!Objects.equals(refund.getCustomerId(), order.getCustomerId())) {
+                throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
+            }
+            return DomainMapper.toResponse(refund, order, List.of());
+        }));
     }
 
     @Transactional(readOnly = true)
@@ -267,8 +292,18 @@ public class RefundRequestService {
     public RefundRequestResponse claimProcessing(Long id) {
         var refund = locked(id, false); var order = order(refund);
         if ("PROCESSING".equals(refund.getStatus())) {
-            if (!Objects.equals(processingAttempt(refund).getCreatedBy(), CurrentActor.require().userId()))
+            var actor = CurrentActor.require();
+            var attempt = processingAttempt(refund);
+            if (!Objects.equals(attempt.getCreatedBy(), actor.userId())) {
+                if (actor.role() == Role.ADMIN) {
+                    attempt.setCreatedBy(actor.userId());
+                    attempt.setUpdatedAt(Instant.now());
+                    attempts.save(attempt);
+                    audit(refund, order, "REFUND_PROCESSING_REASSIGNED");
+                    return response(refund, order);
+                }
                 throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
+            }
             return response(refund, order);
         }
         state(refund, "APPROVED"); cancellation(order);
@@ -304,7 +339,9 @@ public class RefundRequestService {
         if ("PROCESSING".equals(refund.getStatus())) {
             if (!Boolean.TRUE.equals(request.transferNotCompleted()) || refund.getEvidencePublicId() != null) throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
             var attempt = processingAttempt(refund);
-            if (!Objects.equals(attempt.getCreatedBy(), CurrentActor.require().userId())) throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
+            var actor = CurrentActor.require();
+            if (!Objects.equals(attempt.getCreatedBy(), actor.userId()) && actor.role() != Role.ADMIN)
+                throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
             attempt.setStatus("FAILED_BANK_DETAILS"); attempt.setFailureReason(request.reason().trim());
             attempt.setUpdatedAt(Instant.now()); attempts.save(attempt);
         }
@@ -349,7 +386,9 @@ public class RefundRequestService {
     public RefundRequestResponse uploadEvidence(Long id, MultipartFile file) {
         var refund = locked(id, false); var order = order(refund);
         state(refund, "PROCESSING"); cancellation(order); var attempt = processingAttempt(refund);
-        if (!Objects.equals(attempt.getCreatedBy(), CurrentActor.require().userId())) throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
+        var actor = CurrentActor.require();
+        if (!Objects.equals(attempt.getCreatedBy(), actor.userId()) && actor.role() != Role.ADMIN)
+            throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
         var uploaded = evidence.uploadEvidence(order.getStoreId(), id, attempt.getAttemptId(), file);
         if (uploaded == null || uploaded.publicId() == null) throw new ApiException(ErrorCode.EVIDENCE_REQUIRED);
         attempt.setEvidencePublicId(uploaded.publicId()); attempt.setEvidenceUrl(null); attempt.setUpdatedAt(Instant.now()); attempts.save(attempt);
@@ -373,7 +412,8 @@ public class RefundRequestService {
         if ("REFUNDED".equals(refund.getStatus()) || refund.getConfirmationRequestedAt() != null) return response(refund, order);
         state(refund, "PROCESSING"); cancellation(order); validateEvidence(refund, order);
         var actor = CurrentActor.require();
-        if (!Objects.equals(processingAttempt(refund).getCreatedBy(), actor.userId())) throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
+        if (!Objects.equals(processingAttempt(refund).getCreatedBy(), actor.userId()) && actor.role() != Role.ADMIN)
+            throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
         refund.setConfirmationRequestedAt(Instant.now()); refund.setConfirmationRequestedBy(actor.userId());
         enqueue(refund, "CONFIRM");
         refund.setConfirmationRequestedRole(actor.role().name()); refund.setUpdatedAt(Instant.now()); refunds.save(refund);
@@ -450,7 +490,7 @@ public class RefundRequestService {
     @Transactional
     public void recoverUntrackedReservation(Long id) {
         var refund = refunds.lockById(id).orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
-        if (!"PENDING".equals(refund.getStatus()) || refund.getPaymentOperation() != null || refund.getPaymentError() != null) return;
+        if (!Set.of("PENDING", "APPROVED").contains(refund.getStatus()) || refund.getPaymentOperation() != null || refund.getPaymentError() != null) return;
         refund.setPaymentRetryAt(Instant.now().plusSeconds(300));
         var held = payments.reservation(id);
         if (held == null) return;
@@ -470,9 +510,9 @@ public class RefundRequestService {
         if (!refunds.findAllByOrderId(orderId).isEmpty()) return true;
         var eligible = payments.getEligibleRefund(orderId, order.getTotalAmount());
         if (eligible == null || !eligible.eligible() || eligible.refundableAmount() == null
-                || order.getTotalAmount().signum() <= 0 || eligible.refundableAmount().compareTo(order.getTotalAmount()) < 0) return false;
+                || eligible.refundableAmount().signum() <= 0) return false;
         var refund = new RefundRequest(); refund.setOrderId(orderId); refund.setCustomerId(order.getCustomerId());
-        refund.setAmount(order.getTotalAmount()); refund.setReason(cancelled.getReason());
+        refund.setAmount(eligible.refundableAmount()); refund.setReason(cancelled.getReason());
         refund.setCancellationReasonSnapshot(cancelled.getReason()); refund.setCancellationStatusSnapshot(cancelled.getFromStatus());
         refund.setStatus("WAITING_BANK_DETAILS");
         refund.setCreatedAt(Instant.now()); refund.setUpdatedAt(Instant.now());

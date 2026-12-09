@@ -24,6 +24,8 @@ public class ShippingOrderProjection {
     private final OrderStatusHistoryRepository history;
     private final JdbcTemplate jdbc;
     private final OrderEventPublisher publisher;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private VoucherCheckoutRecovery voucherRecovery;
 
     public ShippingOrderProjection(OrderRepository orders, OrderItemRepository items,
             OrderStatusHistoryRepository history, JdbcTemplate jdbc, OrderEventPublisher publisher) {
@@ -150,6 +152,12 @@ public class ShippingOrderProjection {
                 recordMerchantPayment(order, "ADVANCE_RETURNED");
             }
             change(order, "DELIVERY_FAILED", "Đã đóng xử lý giao hàng thất bại");
+            if (voucherRecovery != null) {
+                voucherRecovery.cancelled(orderId);
+            }
+            if ("BANK_TRANSFER".equals(order.getPaymentMethod()) && "PAID".equals(order.getPaymentStatus())) {
+                publisher.enqueueRefundWork(orderId);
+            }
         }
     }
 

@@ -158,18 +158,21 @@ public class PaymentOperations {
             var prior=existing.getFirst();
             if(digest.equals(prior.get("sha256")))return codEvidence(orderId);
         }
+        boolean autoApprove = actor.role() == Role.STORE_MANAGER || actor.role() == Role.ADMIN;
+        String initialStatus = autoApprove ? "APPROVED" : "PENDING";
+        Long reviewerId = autoApprove ? actor.userId() : null;
         jdbc.update("INSERT INTO payment_service.cod_collection_evidence(order_id,order_code,store_id,uploaded_by,mime_type,image_bytes,sha256,status,reviewed_by,reviewed_at) "
-                + "VALUES (?,?,?,?,?,?,?,'APPROVED',?,now()) ON CONFLICT(order_id) DO UPDATE SET order_code=EXCLUDED.order_code,store_id=EXCLUDED.store_id,"
+                + "VALUES (?,?,?,?,?,?,?,?,?,CASE WHEN ?='APPROVED' THEN now() ELSE NULL END) ON CONFLICT(order_id) DO UPDATE SET order_code=EXCLUDED.order_code,store_id=EXCLUDED.store_id,"
                 + "uploaded_by=EXCLUDED.uploaded_by,uploaded_at=now(),mime_type=EXCLUDED.mime_type,image_bytes=EXCLUDED.image_bytes,sha256=EXCLUDED.sha256,"
-                + "status='APPROVED',reviewed_by=EXCLUDED.reviewed_by,reviewed_at=now(),review_reason=NULL,version=cod_collection_evidence.version+1",
-                orderId,order.orderCode(),order.storeId(),actor.userId(),mime,bytes,digest,actor.userId());
+                + "status=EXCLUDED.status,reviewed_by=EXCLUDED.reviewed_by,reviewed_at=EXCLUDED.reviewed_at,review_reason=NULL,version=cod_collection_evidence.version+1",
+                orderId,order.orderCode(),order.storeId(),actor.userId(),mime,bytes,digest,initialStatus,reviewerId,initialStatus);
         return codEvidence(orderId);
     }
 
     @Transactional
     public ObjectNode reviewCodEvidence(long orderId, boolean approve, String reason) {
         CurrentActor actor=staff();
-        if(actor.role()!=Role.STAFF && actor.role()!=Role.STORE_MANAGER && actor.role()!=Role.ADMIN)throw new AccessDeniedException("Staff required");
+        if(actor.role()!=Role.STORE_MANAGER && actor.role()!=Role.ADMIN)throw new AccessDeniedException("Store manager or admin required");
         if(!approve && (reason==null || reason.isBlank() || reason.length()>500))throw new ApiException(ErrorCode.VALIDATION_ERROR);
         lockOrder(orderId);
         var order=flow.context(orderId); scope(actor,order.storeId()); requireCollectableCod(order);
@@ -177,6 +180,9 @@ public class PaymentOperations {
         if(rows.size()!=1
                 || !Objects.equals(rows.getFirst().get("store_id"),order.storeId())
                 || !Objects.equals(rows.getFirst().get("order_code"),order.orderCode()))conflict();
+        if(approve && "PENDING".equals(rows.getFirst().get("status")) && Objects.equals(rows.getFirst().get("uploaded_by"), actor.userId())) {
+            throw new AccessDeniedException("Four-eyes control requires a different manager or admin to approve");
+        }
         jdbc.update("UPDATE payment_service.cod_collection_evidence SET status=?,reviewed_by=?,reviewed_at=now(),review_reason=?,version=version+1 WHERE order_id=?",
                 approve?"APPROVED":"REJECTED",actor.userId(),approve?null:reason.strip(),orderId);
         return codEvidence(orderId);
@@ -223,8 +229,16 @@ public class PaymentOperations {
         validateCash(request.cashAmount(), request.transferAmount(), request.cashTendered(), request.cashChange());
         if(request.cashAmount().add(request.transferAmount()).signum()==0)throw new ApiException(ErrorCode.VALIDATION_ERROR);
         if("WEB".equals(order.orderSource()) && "COD".equals(order.paymentMethod())) {
+            if ("DELIVERY".equals(order.orderType())) {
+                throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn giao hàng COD do shipper thu, không dùng thu tiền tại quầy");
+            }
             requireCollectableCod(order);
-            if (request.cashAmount().add(request.transferAmount()).compareTo(order.amount()) != 0) conflict();
+            BigDecimal declaredTotal = request.cashAmount().add(request.transferAmount());
+            BigDecimal roundedCashTotal = order.amount().divide(BigDecimal.valueOf(1000), 0, java.math.RoundingMode.HALF_UP)
+                    .multiply(BigDecimal.valueOf(1000));
+            boolean exactMatch = declaredTotal.compareTo(order.amount()) == 0;
+            boolean roundedCashMatch = request.transferAmount().signum() == 0 && request.cashAmount().compareTo(roundedCashTotal) == 0;
+            if (!exactMatch && !roundedCashMatch) conflict();
             if (request.transferAmount().signum() > 0 && !"PICKUP".equals(order.orderType())) conflict();
         }
         if ("WEB".equals(order.orderSource()) && "COD".equals(order.paymentMethod()) && request.cashAmount().signum() > 0) {
@@ -286,7 +300,9 @@ public class PaymentOperations {
         var order=flow.context(orderId); scope(actor,order.storeId());
         if (pendingOnly && (request.collectionId()!=null || request.acceptOriginalConflict())) throw new ApiException(ErrorCode.VALIDATION_ERROR);
         pendingOnly = pendingOnly || actor.role()!=Role.ADMIN && request.collectionId()==null;
-        if (pendingOnly && (!"PENDING_PAYMENT".equals(order.status()) || !"PENDING".equals(order.paymentStatus())
+        boolean counterAwaitStatus = "COUNTER".equals(order.orderSource())
+                && Set.of("CONFIRMED", "PREPARING", "READY").contains(order.status());
+        if (pendingOnly && ((!"PENDING_PAYMENT".equals(order.status()) && !counterAwaitStatus) || !"PENDING".equals(order.paymentStatus())
                 || order.expiresAt()==null || !order.expiresAt().isAfter(Instant.now()))) conflict();
         boolean isCollection=request.collectionId()!=null;
         var target=isCollection ? one("SELECT * FROM payment_service.collections WHERE id=? AND order_id=? FOR UPDATE",request.collectionId(),orderId)
@@ -294,8 +310,12 @@ public class PaymentOperations {
         if (((Number)target.get("version")).longValue()!=request.targetVersion()) conflict();
         if (pendingOnly && (!Boolean.TRUE.equals(target.get("live_payment")) || !"PENDING".equals(target.get("status"))
                 || target.get("closed_reason")!=null || !(target.get("expires_at") instanceof Timestamp expiry) || !expiry.toInstant().isAfter(Instant.now()))) conflict();
+        BigDecimal targetExpectedOrderTotal = (BigDecimal) target.get("amount");
+        if (!isCollection && Boolean.TRUE.equals(target.get("pos_order")) && target.get("counter_cash_amount") instanceof BigDecimal cashLeg) {
+            targetExpectedOrderTotal = targetExpectedOrderTotal.add(cashLeg);
+        }
         if (!Objects.equals(target.get("store_id"),order.storeId()) || !Objects.equals(target.get("customer_id"),order.customerId())
-                || !Objects.equals(target.get("order_code"),order.orderCode()) || ((BigDecimal)target.get("amount")).compareTo(order.amount())!=0) conflict();
+                || !Objects.equals(target.get("order_code"),order.orderCode()) || targetExpectedOrderTotal.compareTo(order.amount())!=0) conflict();
         if (isCollection && !"ACCEPTED".equals(target.get("status"))) conflict();
         var receipt=one("SELECT * FROM payment_service.bank_transactions WHERE id=? FOR UPDATE",request.receiptId());
         boolean disputed=((Number)receipt.get("conflict_count")).longValue()!=0;
@@ -307,7 +327,7 @@ public class PaymentOperations {
         if (actor.role()!=Role.ADMIN && !Objects.equals(classified,order.storeId())) {
             boolean suggested = classified==null && "REFERENCE_NOT_FOUND".equals(receipt.get("reason"))
                     && Boolean.TRUE.equals(jdbc.queryForObject("SELECT bank_store_ids @> ARRAY[?]::bigint[] FROM payment_service.bank_transactions WHERE id=?",Boolean.class,order.storeId(),request.receiptId()));
-            if (!suggested || isCollection || !"PENDING_PAYMENT".equals(order.status()) || !"PENDING".equals(order.paymentStatus())
+            if (!suggested || isCollection || (!"PENDING_PAYMENT".equals(order.status()) && !counterAwaitStatus) || !"PENDING".equals(order.paymentStatus())
                     || order.expiresAt()==null || !order.expiresAt().isAfter(Instant.now())) throw new AccessDeniedException("Store evidence required");
         }
         if (classified!=null && !Objects.equals(classified,order.storeId())) conflict();

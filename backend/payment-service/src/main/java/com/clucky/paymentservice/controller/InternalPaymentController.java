@@ -30,7 +30,18 @@ public class InternalPaymentController {
                     OR EXISTS(SELECT 1 FROM payment_service.collections WHERE order_id=? AND status IN ('PENDING','ACCEPTED'))
                     OR EXISTS(SELECT 1 FROM payment_service.counter_payment_receipts WHERE order_id=? AND status<>'VOIDED')
                 """, Boolean.class, orderId, orderId, orderId);
-        return java.util.Map.of("started", Boolean.TRUE.equals(exists));
+        Boolean hasFundedOrActive = jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM payment_service.payments WHERE order_id=?
+                        AND (status IN ('PAID','COLLECTED','REFUNDED') OR received_amount > 0 OR (live_payment AND expires_at > now())))
+                    OR EXISTS(SELECT 1 FROM payment_service.collections WHERE order_id=? AND status IN ('PENDING','ACCEPTED'))
+                    OR EXISTS(SELECT 1 FROM payment_service.counter_payment_receipts WHERE order_id=? AND status<>'VOIDED')
+                    OR EXISTS(SELECT 1 FROM payment_service.bank_transactions bt
+                        JOIN payment_service.payments p ON p.id=bt.payment_id
+                        WHERE p.order_id=? AND bt.transfer_direction='in')
+                """, Boolean.class, orderId, orderId, orderId, orderId);
+        boolean started = Boolean.TRUE.equals(exists);
+        boolean resettable = started && !Boolean.TRUE.equals(hasFundedOrActive);
+        return java.util.Map.of("started", started, "resettable", resettable);
     }
 
     @GetMapping("/orders/{orderId}/eligible-refund")
