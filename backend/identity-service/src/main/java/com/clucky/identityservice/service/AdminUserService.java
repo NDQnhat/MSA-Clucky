@@ -102,7 +102,7 @@ public class AdminUserService {
 
     private User changeStatus(Long userId, boolean locked, StatusChange request, boolean customerOnly) {
         CurrentActor actor = CurrentActor.require();
-        if (actor.role() != Role.ADMIN && actor.role() != Role.STORE_MANAGER) {
+        if (actor.role() != Role.ADMIN) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
         jdbc.execute("SELECT pg_advisory_xact_lock(192615)");
@@ -111,14 +111,7 @@ public class AdminUserService {
         if (customerOnly && user.getRole() != Role.CUSTOMER) {
             throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
         }
-        if (actor.role() == Role.ADMIN) {
-            if (locked && Objects.equals(actor.userId(), userId)) {
-                throw new ApiException(ErrorCode.FORBIDDEN);
-            }
-        } else if (actor.role() != Role.STORE_MANAGER
-                || actor.storeId() == null || actor.storeId() <= 0
-                || user.getRole() != Role.STAFF
-                || !Objects.equals(user.getStoreId(), actor.storeId())) {
+        if (locked && Objects.equals(actor.userId(), userId)) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
 
@@ -151,7 +144,7 @@ public class AdminUserService {
         audit.record(actor.userId(), actor.role().name(), user.getStoreId(), BranchAccountService.sessionId(),
                 (customer ? "CUSTOMER_" : "ACCOUNT_") + (locked ? "LOCKED" : "UNLOCKED"), userId,
                 customer ? "Customer" : "Account", Map.of("beforeStatus", beforeStatus, "afterStatus", afterStatus,
-                        "reason", request == null ? "" : request.reason().trim(), "result", "SUCCESS"), null);
+                        "reason", request == null || request.reason() == null ? "" : request.reason().trim(), "result", "SUCCESS"), null);
         return user;
     }
 

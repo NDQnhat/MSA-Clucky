@@ -90,15 +90,22 @@ public class SecurityConfig {
                 .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtAuthenticationConverter(
                                 new ReactiveJwtAuthenticationConverterAdapter(converter)))
                         .authenticationEntryPoint((exchange, failure) -> error(exchange, mapper,
-                                HttpStatus.UNAUTHORIZED))
+                                isSessionStoreUnavailable(failure) ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.UNAUTHORIZED))
                         .accessDeniedHandler((exchange, failure) -> error(exchange, mapper,
                                 HttpStatus.FORBIDDEN)))
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((exchange, failure) -> error(exchange, mapper,
-                                HttpStatus.UNAUTHORIZED))
+                                isSessionStoreUnavailable(failure) ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.UNAUTHORIZED))
                         .accessDeniedHandler((exchange, failure) -> error(exchange, mapper,
                                 HttpStatus.FORBIDDEN)))
                 .build();
+    }
+
+    private static boolean isSessionStoreUnavailable(Throwable failure) {
+        for (Throwable cur = failure; cur != null; cur = cur.getCause()) {
+            if (cur instanceof AccessTokenValidator.SessionStoreUnavailableException) return true;
+        }
+        return false;
     }
 
     private Mono<Void> error(ServerWebExchange exchange, ObjectMapper mapper, HttpStatus status) {

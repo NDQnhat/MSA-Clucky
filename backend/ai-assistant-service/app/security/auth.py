@@ -62,7 +62,7 @@ async def _check_session_not_revoked(claims: dict) -> None:
             f"auth:revoked:user-ns:{sub}",
         )
     except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session validation failed") from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Session validation temporarily unavailable") from exc
 
     if sid_revoked is not None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Revoked session")

@@ -146,9 +146,10 @@ public class BranchAccountService {
             String recipient, String newEmail, Long version) {
         jdbc.update("UPDATE identity_service.branch_challenges SET used=TRUE WHERE target_id=? AND purpose=? AND NOT used", targetId, purpose);
         UUID id = UUID.randomUUID();
+        java.time.Duration challengeTtl = "ACTIVATE".equals(purpose) ? java.time.Duration.ofHours(24) : auth.otpTtl();
         jdbc.update("INSERT INTO identity_service.branch_challenges(id,target_id,store_id,purpose,actor_id,session_id,branch_version,recipient,new_email,expires_at) "
                 + "VALUES (?,?,?,?,?,?,?,?,?,?)", id, targetId, storeId, purpose, actorId, sid, version, recipient, newEmail,
-                Timestamp.from(Instant.now().plus(auth.otpTtl())));
+                Timestamp.from(Instant.now().plus(challengeTtl)));
         return new Challenge(id);
     }
 

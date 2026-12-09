@@ -51,12 +51,14 @@ public class AdminUserController {
     }
 
     @PutMapping("/{id}/lock")
+    @PreAuthorize("hasRole('ADMIN')")
     public AdminUserResponse lock(@PathVariable("id") @Positive Long id,
             @Valid @RequestBody(required = false) StatusChange request) {
         return service.setLocked(id, true, request);
     }
 
     @PutMapping("/{id}/unlock")
+    @PreAuthorize("hasRole('ADMIN')")
     public AdminUserResponse unlock(@PathVariable("id") @Positive Long id,
             @Valid @RequestBody(required = false) StatusChange request) {
         return service.setLocked(id, false, request);

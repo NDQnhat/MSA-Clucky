@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import queue
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +12,10 @@ from app.config import get_settings
 
 logger = logging.getLogger("clucky.ai.db")
 SQL_INIT_PATH = Path(__file__).resolve().parent.parent.parent / "sql" / "init_ai_service.sql"
+_POOL: "queue.LifoQueue[psycopg.Connection]" = queue.LifoQueue(maxsize=8)
 
 
-def _connect():
+def _new_connection() -> psycopg.Connection:
     settings = get_settings()
     return psycopg.connect(
         host=settings.postgres_host,
@@ -23,6 +26,45 @@ def _connect():
         row_factory=dict_row,
         connect_timeout=5,
     )
+
+
+@contextmanager
+def _connect():
+    conn = None
+    while not _POOL.empty():
+        try:
+            candidate = _POOL.get_nowait()
+            if not candidate.closed:
+                conn = candidate
+                break
+        except queue.Empty:
+            break
+    if conn is None:
+        conn = _new_connection()
+    try:
+        yield conn
+    except Exception:
+        try:
+            if not conn.closed:
+                conn.rollback()
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = None
+        raise
+    finally:
+        if conn is not None and not conn.closed:
+            try:
+                if conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+                    conn.rollback()
+                _POOL.put_nowait(conn)
+            except Exception:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 def bootstrap_schema_sync() -> None:

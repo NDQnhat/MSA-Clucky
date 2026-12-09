@@ -56,7 +56,14 @@ public final class AccessTokenValidator implements OAuth2TokenValidator<Jwt> {
                 redis.opsForValue().get("auth:revoked:user-ns:" + token.getSubject()).defaultIfEmpty("0"))
                 .flatMap(state -> state.getT1() || revoked(issuedAt, issuedNs, state.getT2(), state.getT3())
                         ? Mono.<Jwt>error(new JwtException("Revoked session")) : Mono.just(token))
-                .onErrorMap(failure -> new JwtException("Session validation failed", failure));
+                .onErrorMap(failure -> failure instanceof JwtException ? failure
+                        : new SessionStoreUnavailableException("Session store unavailable", failure));
+    }
+
+    static final class SessionStoreUnavailableException extends org.springframework.security.authentication.AuthenticationServiceException {
+        SessionStoreUnavailableException(String msg, Throwable cause) {
+            super(msg, cause);
+        }
     }
 
     private static boolean revoked(Instant issuedAt, long issuedNs, String millis, String precise) {

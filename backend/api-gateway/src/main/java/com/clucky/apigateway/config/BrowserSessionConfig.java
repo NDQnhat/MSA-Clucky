@@ -103,10 +103,26 @@ public class BrowserSessionConfig {
                 headers.remove("X-Clucky-Client-IP");
                 if (clientIp != null && !clientIp.isBlank()) headers.set("X-Clucky-Client-IP", clientIp);
                 if (authMutation || client != null) headers.remove(HttpHeaders.AUTHORIZATION);
+                boolean publicReadOnlyCustomerPath = !admin
+                        && request.getMethod() == org.springframework.http.HttpMethod.GET
+                        && (path.equals("/api/stores") || path.matches("/api/stores/\\d+")
+                            || path.startsWith("/api/catalog/categories")
+                            || path.startsWith("/api/catalog/products")
+                            || path.startsWith("/api/catalog/combos")
+                            || path.startsWith("/api/locations/")
+                            || path.equals("/api/loyalty/policy")
+                            || path.startsWith("/api/legal/public/")
+                            || path.equals("/api/promotions/banners")
+                            || path.equals("/api/promotions/vouchers/available")
+                            || path.matches("/api/reviews/products/\\d+")
+                            || path.startsWith("/api/reports/public/")
+                            || path.equals("/api/assistant/health"));
                 // Auth mutations still need the access cookie when the endpoint is
-                // protected (for example, changing a session limit). Only public
-                // login/OTP/refresh/logout endpoints must remain cookie-only.
-                if (!publicAuthMutation && client != null && cookie != null) headers.setBearerAuth(cookie.getValue());
+                // protected (for example, changing a session limit). Public read-only
+                // storefront endpoints must not fail with 401 when a stale cookie exists.
+                if (!publicAuthMutation && !publicReadOnlyCustomerPath && client != null && cookie != null) {
+                    headers.setBearerAuth(cookie.getValue());
+                }
                 if (!path.startsWith("/api/auth/")) headers.remove(HttpHeaders.COOKIE);
             }).build();
             return chain.filter(exchange.mutate().request(forwarded).build());

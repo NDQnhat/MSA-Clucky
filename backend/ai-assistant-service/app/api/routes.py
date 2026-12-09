@@ -21,14 +21,18 @@ def _resolve_locale(req_locale: Optional[Locale], accept_language: Optional[str]
     return "vi"
 
 
-def _resolve_client_key(request: Request, x_guest_session_id: Optional[str], x_clucky_client_ip: Optional[str]) -> str:
-    if x_guest_session_id and x_guest_session_id.strip():
-        return x_guest_session_id.strip()[:64]
+def _resolve_rate_limit_key(request: Request, x_clucky_client_ip: Optional[str]) -> str:
     if x_clucky_client_ip and x_clucky_client_ip.strip():
         return x_clucky_client_ip.strip()[:45]
     if request.client and request.client.host:
         return request.client.host
     return "anonymous"
+
+
+def _resolve_client_key(request: Request, x_guest_session_id: Optional[str], x_clucky_client_ip: Optional[str]) -> str:
+    if x_guest_session_id and x_guest_session_id.strip():
+        return x_guest_session_id.strip()[:64]
+    return _resolve_rate_limit_key(request, x_clucky_client_ip)
 
 
 @router.get("/health")
@@ -37,13 +41,12 @@ async def health() -> dict:
     try:
         db = await db_health()
         db_ok = True
-    except Exception as exc:
-        db = {"error": str(exc)}
+    except Exception:
+        db = {"error": "DATABASE_UNAVAILABLE"}
         db_ok = False
     return {
         "status": "UP" if db_ok else "DEGRADED",
         "llmConfigured": settings.llm_configured,
-        "llmProvider": settings.llm_provider,
         **db,
     }
 
@@ -57,8 +60,9 @@ async def chat(
     x_guest_session_id: Optional[str] = Header(default=None),
     x_clucky_client_ip: Optional[str] = Header(default=None),
 ) -> ChatResponse:
+    rate_limit_key = _resolve_rate_limit_key(request, x_clucky_client_ip)
+    await enforce_rate_limit(actor, rate_limit_key)
     client_key = _resolve_client_key(request, x_guest_session_id, x_clucky_client_ip)
-    await enforce_rate_limit(actor, client_key)
 
     locale = _resolve_locale(body.locale, accept_language)
     session_id = (body.sessionId or "").strip() or str(uuid.uuid4())

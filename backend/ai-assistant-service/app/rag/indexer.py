@@ -142,6 +142,46 @@ def _upsert_document_sync(
     return True, len(chunks_with_vecs)
 
 
+def _document_unchanged_sync(source_type: str, source_id: str, lang: str, content_hash: str) -> bool:
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT content_hash FROM ai_service.knowledge_documents
+                WHERE source_type = %s AND source_id = %s AND lang = %s
+                """,
+                (source_type, source_id, lang),
+            )
+            row = cur.fetchone()
+            return bool(row and row.get("content_hash") == content_hash)
+
+
+def _prune_stale_menu_docs_sync(active_keys: set[tuple[str, str, str]]) -> int:
+    if not active_keys:
+        return 0
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, source_type, source_id, lang
+                FROM ai_service.knowledge_documents
+                WHERE source_type IN ('MENU_PRODUCT', 'MENU_COMBO')
+                """
+            )
+            rows = cur.fetchall()
+            stale_ids = [
+                r["id"] for r in rows
+                if (r["source_type"], r["source_id"], r["lang"]) not in active_keys
+            ]
+            if stale_ids:
+                cur.execute(
+                    "DELETE FROM ai_service.knowledge_documents WHERE id = ANY(%s)",
+                    (stale_ids,),
+                )
+        conn.commit()
+    return len(stale_ids)
+
+
 async def _index_single_document(
     source_type: str,
     source_id: str,
@@ -152,7 +192,11 @@ async def _index_single_document(
     force: bool = False,
 ) -> tuple[bool, int, int]:
     digest = hashlib.sha256(f"{title}\n{body}\n{json.dumps(metadata, sort_keys=True)}".encode("utf-8")).hexdigest()
-    if force:
+    if not force:
+        unchanged = await asyncio.to_thread(_document_unchanged_sync, source_type, source_id, lang, digest)
+        if unchanged:
+            return False, 0, 0
+    else:
         digest = hashlib.sha256((digest + ":force").encode("utf-8")).hexdigest()[:64]
     chunks = chunk_text(body)
     if not chunks:
@@ -322,7 +366,8 @@ async def run_reindex(force: bool = False) -> ReindexResponse:
     skipped: list[str] = []
     all_docs: list[dict[str, Any]] = []
     all_docs.extend(await _collect_knowledge_base_docs())
-    all_docs.extend(await _collect_menu_docs(skipped))
+    menu_docs = await _collect_menu_docs(skipped)
+    all_docs.extend(menu_docs)
     all_docs.extend(await _collect_legal_docs(skipped))
 
     docs_indexed = 0
@@ -343,6 +388,12 @@ async def run_reindex(force: bool = False) -> ReindexResponse:
             docs_indexed += 1
             chunks_indexed += chunks_count
             embeddings_generated += emb_count
+
+    if menu_docs and not any(s.startswith("menu_") for s in skipped):
+        active_menu_keys = {(d["source_type"], d["source_id"], d["lang"]) for d in menu_docs}
+        pruned = await asyncio.to_thread(_prune_stale_menu_docs_sync, active_menu_keys)
+        if pruned:
+            logger.info("Pruned %d stale menu RAG documents.", pruned)
 
     logger.info(
         "Reindex complete: docs=%d chunks=%d embeddings=%d skipped=%d",

@@ -325,17 +325,17 @@ async def find_stores(
             continue
         matched.append({
             "id": s.get("id"),
-            "name": s.get("name"),
-            "address": s.get("address"),
-            "district": s.get("district"),
-            "city": s.get("city"),
-            "phone": s.get("phone"),
+            "name": sanitize_untrusted_text(str(s.get("name") or "")),
+            "address": sanitize_untrusted_text(str(s.get("address") or "")),
+            "district": sanitize_untrusted_text(str(s.get("district") or "")),
+            "city": sanitize_untrusted_text(str(s.get("city") or "")),
+            "phone": sanitize_untrusted_text(str(s.get("phone") or "")),
             "openTime": s.get("openTime"),
             "closeTime": s.get("closeTime"),
             "status": s.get("status"),
             "isOpenNow": s.get("isOpenNow"),
             "deliveryRadiusKm": s.get("deliveryRadiusKm"),
-            "deliveryArea": s.get("deliveryArea"),
+            "deliveryArea": sanitize_untrusted_text(str(s.get("deliveryArea") or "")),
         })
 
     return {"stores": matched[:10]}, []
@@ -377,11 +377,11 @@ async def get_my_recent_orders(
     orders_summary = []
     for o in page.get("content") or []:
         items = [
-            f"{it.get('quantity', 1)}x {it.get('itemName')}"
+            f"{it.get('quantity', 1)}x {sanitize_untrusted_text(str(it.get('itemName') or ''))}"
             for it in (o.get("items") or [])
         ]
         orders_summary.append({
-            "orderCode": o.get("orderCode"),
+            "orderCode": sanitize_untrusted_text(str(o.get("orderCode") or "")),
             "storeId": o.get("storeId"),
             "type": o.get("type"),
             "status": o.get("status"),

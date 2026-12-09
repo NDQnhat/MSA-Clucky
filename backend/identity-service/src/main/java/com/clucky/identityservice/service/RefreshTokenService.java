@@ -92,7 +92,11 @@ public class RefreshTokenService {
         }
 
         if (Boolean.TRUE.equals(storedToken.getRevoked())) {
-            // Replay attack: token was already revoked!
+            // Replay attack: revoke the compromised session ID immediately in Redis!
+            if (claims.sid() != null && !claims.sid().isBlank()) {
+                sessionRevocationService.revokeSession(claims.sid(),
+                        authProperties.refreshTtl().plus(authProperties.accessTtl()).plusMinutes(1));
+            }
             throw new ApiException(ErrorCode.TOKEN_REVOKED);
         }
 

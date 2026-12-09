@@ -41,11 +41,21 @@ public class BranchChallengeRateLimitFilter implements WebFilter {
         boolean finish = "/api/auth/branch/finish".equals(path);
         if (!challenge && !finish) return chain.filter(exchange);
 
-        // Use the actual connected peer; a caller-controlled forwarded-for header
-        // must not let an attacker rotate limiter identities at will.
-        var address = exchange.getRequest().getRemoteAddress();
-        String caller = address == null || address.getAddress() == null
-                ? "unknown" : address.getAddress().getHostAddress();
+        // Use trusted Nginx-overwritten X-Real-IP when present (same policy as BrowserSessionConfig),
+        // falling back to connected peer address so all branches do not share one loopback bucket.
+        String caller = null;
+        String realIp = exchange.getRequest().getHeaders().getFirst("X-Real-IP");
+        if (realIp != null) {
+            String normalized = realIp.trim();
+            if (normalized.length() <= 45 && normalized.matches("[0-9A-Fa-f:.]+")) {
+                caller = normalized;
+            }
+        }
+        if (caller == null) {
+            var address = exchange.getRequest().getRemoteAddress();
+            caller = address == null || address.getAddress() == null
+                    ? "unknown" : address.getAddress().getHostAddress();
+        }
         String key = "rate-limit:branch-http:" + (challenge ? "issue:" : "finish:") + caller;
         long max = challenge ? 30 : 60;
         return redis.execute(COUNTER, List.of(key), List.of(String.valueOf(Duration.ofMinutes(1).toMillis())))
