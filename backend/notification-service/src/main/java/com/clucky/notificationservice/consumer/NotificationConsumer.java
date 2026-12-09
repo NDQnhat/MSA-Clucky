@@ -227,6 +227,51 @@ public class NotificationConsumer {
             recordBranchIntent(event, "low-stock:" + storeId + ":" + productId + ":" + episodeId,
                     storeId, "STORE_MANAGER", "INVENTORY", productId,
                     spec.inAppTitle(), spec.inAppContent());
+        } else if ("order.cancelled".equals(event.eventType())) {
+            Long storeId = positiveId(payload, "storeId");
+            if (storeId != null && orderId != null) {
+                for (String role : java.util.List.of("STORE_MANAGER", "STAFF")) {
+                    recordBranchIntent(event, "order-cancelled:" + orderId + ":" + role, storeId, role,
+                            "ORDER", orderId,
+                            LocalizedText.of("Đơn hàng đã bị hủy", "Order Cancelled"),
+                            LocalizedText.of(
+                                    "Đơn hàng #" + orderCode + " đã bị hủy.",
+                                    "Order #" + orderCode + " has been cancelled."));
+                }
+            }
+        } else if ("payment.confirmed".equals(event.eventType())) {
+            Long storeId = positiveId(payload, "storeId");
+            if (storeId != null && orderId != null) {
+                for (String role : java.util.List.of("STORE_MANAGER", "STAFF")) {
+                    recordBranchIntent(event, "payment-confirmed:" + orderId + ":" + role, storeId, role,
+                            "ORDER", orderId,
+                            LocalizedText.of("Đã nhận thanh toán", "Payment Confirmed"),
+                            LocalizedText.of(
+                                    "Đơn hàng #" + orderCode + " đã thanh toán thành công và sẵn sàng chế biến.",
+                                    "Payment confirmed for order #" + orderCode + ". Ready to prepare."));
+                }
+            }
+        } else if ("order.status-changed".equals(event.eventType())
+                && "DELIVERY_FAILED".equalsIgnoreCase(payload.path("status").asText(""))) {
+            Long storeId = positiveId(payload, "storeId");
+            if (storeId != null && orderId != null) {
+                recordBranchIntent(event, "delivery-failed:" + orderId + ":STORE_MANAGER", storeId, "STORE_MANAGER",
+                        "ORDER", orderId,
+                        LocalizedText.of("Giao hàng thất bại", "Delivery Failed"),
+                        LocalizedText.of(
+                                "Đơn giao hàng #" + orderCode + " đã thất bại và cần kiểm tra xử lý.",
+                                "Delivery failed for order #" + orderCode + " and requires follow-up."));
+            }
+        } else if (event.eventType().startsWith("refund.")) {
+            Long storeId = positiveId(payload, "storeId");
+            if (storeId != null && orderId != null) {
+                recordBranchIntent(event, event.eventType() + ":" + event.eventId() + ":STORE_MANAGER", storeId, "STORE_MANAGER",
+                        "ORDER", orderId,
+                        LocalizedText.of("Cập nhật hoàn tiền", "Refund Update"),
+                        LocalizedText.of(
+                                "Đơn hàng #" + orderCode + " có cập nhật quy trình hoàn tiền.",
+                                "Order #" + orderCode + " has a refund workflow update."));
+            }
         }
 
         // 1. In-App Notification (Idempotent by event + channel + recipient)
@@ -256,7 +301,17 @@ public class NotificationConsumer {
             // A refund can be processed long after the order was placed; its order
             // snapshot may contain an address the customer subsequently changed.
             // Never deliver sensitive refund details to a stale snapshot recipient.
-            String recipientEmail = contacts.verifiedEmail(customerId);
+            String recipientEmail;
+            try {
+                recipientEmail = contacts.verifiedEmail(customerId);
+            } catch (RuntimeException identityUnavailable) {
+                LOG.warn("event=notification_contact_lookup_failed customerId={} eventType={} err={}",
+                        customerId, event.eventType(), identityUnavailable.getMessage());
+                jdbc.update("INSERT INTO notification_service.notification_delivery_gaps(event_id,event_type,correlation_id,reason) "
+                        + "VALUES (?,?,?,'IDENTITY_CONTACT_UNAVAILABLE') ON CONFLICT DO NOTHING",
+                        event.eventId(), event.eventType(), event.correlationId());
+                return;
+            }
             if (recipientEmail == null) {
                 jdbc.update("INSERT INTO notification_service.notification_delivery_gaps(event_id,event_type,correlation_id,reason) "
                         + "VALUES (?,?,?,'NO_VERIFIED_CUSTOMER_EMAIL') ON CONFLICT DO NOTHING",
@@ -293,11 +348,17 @@ public class NotificationConsumer {
 
         return switch (eventType) {
             case "order.created" -> {
-                LocalizedText title = LocalizedText.of("Đơn hàng đã được tạo", "Order Created");
-                LocalizedText content = LocalizedText.of(
-                        "Đơn hàng #" + orderCode + " đã được tạo thành công và đang chờ xác nhận.",
-                        "Order #" + orderCode + " has been created and is awaiting confirmation.");
                 String status = payload.path("status").asText();
+                LocalizedText title = "CONFIRMED".equals(status)
+                        ? LocalizedText.of("Đơn hàng đã được xác nhận", "Order Confirmed")
+                        : LocalizedText.of("Đơn hàng đã được tạo", "Order Created");
+                LocalizedText content = "CONFIRMED".equals(status)
+                        ? LocalizedText.of(
+                                "Đơn hàng #" + orderCode + " đã được xác nhận và chuyển tới chi nhánh.",
+                                "Order #" + orderCode + " has been confirmed and sent to the branch.")
+                        : LocalizedText.of(
+                                "Đơn hàng #" + orderCode + " đã được tạo và đang chờ thanh toán.",
+                                "Order #" + orderCode + " has been created and is awaiting payment.");
                 String template = switch (status) {
                     case "CONFIRMED" -> "ORDER_CONFIRMED";
                     case "PENDING_PAYMENT" -> "ORDER_CREATED";
@@ -307,10 +368,32 @@ public class NotificationConsumer {
             }
             case "order.status-changed" -> {
                 String status = payload.hasNonNull("status") ? payload.get("status").asText() : "UPDATED";
+                String viStatus = switch (status) {
+                    case "PENDING_PAYMENT" -> "Chờ thanh toán";
+                    case "CONFIRMED" -> "Đã xác nhận";
+                    case "PREPARING" -> "Đang chế biến";
+                    case "READY" -> "Sẵn sàng nhận món";
+                    case "SHIPPING" -> "Đang giao hàng";
+                    case "COMPLETED" -> "Hoàn tất";
+                    case "CANCELLED" -> "Đã hủy";
+                    case "DELIVERY_FAILED" -> "Giao hàng thất bại";
+                    default -> status;
+                };
+                String enStatus = switch (status) {
+                    case "PENDING_PAYMENT" -> "Pending payment";
+                    case "CONFIRMED" -> "Confirmed";
+                    case "PREPARING" -> "Preparing";
+                    case "READY" -> "Ready";
+                    case "SHIPPING" -> "Out for delivery";
+                    case "COMPLETED" -> "Completed";
+                    case "CANCELLED" -> "Cancelled";
+                    case "DELIVERY_FAILED" -> "Delivery failed";
+                    default -> status;
+                };
                 LocalizedText title = LocalizedText.of("Cập nhật trạng thái đơn hàng", "Order Status Updated");
                 LocalizedText content = LocalizedText.of(
-                        "Đơn hàng #" + orderCode + " đã chuyển sang trạng thái " + status + ".",
-                        "Order #" + orderCode + " has moved to " + status + ".");
+                        "Đơn hàng #" + orderCode + " đã chuyển sang trạng thái: " + viStatus + ".",
+                        "Order #" + orderCode + " status updated to: " + enStatus + ".");
                 String emailTemplate = switch (status) {
                     case "CONFIRMED" -> "ORDER_CONFIRMED";
                     case "PREPARING" -> "ORDER_PREPARING";

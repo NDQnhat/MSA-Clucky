@@ -55,7 +55,7 @@ public class AuditMapper {
             for (String field : List.of("status", "beforeStatus", "afterStatus")) {
                 JsonNode status = original.get(field);
                 if (status != null && status.isTextual() && status.asText().matches(
-                        "VISIBLE|HIDDEN|DELETED|PENDING_PAYMENT|CONFIRMED|PREPARING|READY|SHIPPING|COMPLETED|CANCELLED|EXPIRED|PAID|REFUNDED|ACTIVE|LOCKED|DISABLED|EXHAUSTED|UPCOMING")) {
+                        "VISIBLE|HIDDEN|DELETED|PENDING_PAYMENT|CONFIRMED|PREPARING|READY|SHIPPING|COMPLETED|CANCELLED|DELIVERY_FAILED|EXPIRED|PAID|COLLECTED|REFUNDED|PENDING|APPROVED|REJECTED|WAITING_BANK_DETAILS|PROCESSING|PROCESSED|DRAFT|PUBLISHED|ACTIVE|LOCKED|DISABLED|EXHAUSTED|UPCOMING")) {
                     safe.set(field, status);
                 }
             }

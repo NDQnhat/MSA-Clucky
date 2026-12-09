@@ -121,6 +121,15 @@ public class ReportProjectionService {
             }
         }
 
+        boolean simulatedUnpaidCod = "order.completed".equals(event.eventType())
+                && "SIMULATOR".equalsIgnoreCase(payload.path("fulfillmentSource").asText(""))
+                && "COD".equalsIgnoreCase(payload.path("paymentMethod").asText(""))
+                && "PENDING".equalsIgnoreCase(payload.path("paymentStatus").asText(""));
+        if (simulatedUnpaidCod) {
+            processedEventRepository.claim(event.eventId(), event.eventType(), orderId);
+            return false;
+        }
+
         if (processedEventRepository.claim(event.eventId(), event.eventType(), orderId) == 0) {
             return false;
         }
@@ -143,18 +152,37 @@ public class ReportProjectionService {
             tracker.setPaymentMethod(method);
             tracker.setRevenueAmount(recognizedAmount);
             tracker.setCodAmount(explicitCash != null ? explicitCash
-                    : "COD".equals(method) ? recognizedAmount : BigDecimal.ZERO);
+                    : Set.of("COD", "CASH").contains(method) ? recognizedAmount : BigDecimal.ZERO);
             tracker.setTransferAmount(explicitTransfer != null ? explicitTransfer
                     : "BANK_TRANSFER".equals(method) ? recognizedAmount : BigDecimal.ZERO);
-            tracker.setExcessAmount(computedExcess);
-            tracker.setExpiredReceiptAmount(computedExpired);
-        } else if (computedExpired.signum() > 0 && nonNull(tracker.getExpiredReceiptAmount()).signum() == 0) {
-            tracker.setExpiredReceiptAmount(computedExpired);
+            if (computedExcess.signum() > 0 || nonNull(tracker.getExcessAmount()).signum() == 0) {
+                tracker.setExcessAmount(computedExcess);
+            }
+            if (computedExpired.signum() > 0 || nonNull(tracker.getExpiredReceiptAmount()).signum() == 0) {
+                tracker.setExpiredReceiptAmount(computedExpired);
+            }
+        } else {
+            if (computedExpired.signum() > 0 && nonNull(tracker.getExpiredReceiptAmount()).signum() == 0) {
+                tracker.setExpiredReceiptAmount(computedExpired);
+            }
+            if (computedExcess.signum() > 0 && nonNull(tracker.getExcessAmount()).signum() == 0) {
+                tracker.setExcessAmount(computedExcess);
+                if (tracker.isContributed() && tracker.getStoreId() != 0) {
+                    statsRepository.upsertReconciliationDelta(
+                            tracker.getStoreId(), tracker.getStatDate(),
+                            BigDecimal.ZERO, BigDecimal.ZERO, computedExcess, BigDecimal.ZERO);
+                }
+            }
         }
 
         tracker.setOrderCompleted(tracker.isOrderCompleted() || "order.completed".equals(event.eventType()));
         tracker.setPaymentConfirmed(tracker.isPaymentConfirmed() || "payment.confirmed".equals(event.eventType()));
-        if (eventReconciliationStatus != null && !EXPIRED_RECEIPT_STATUS.equals(tracker.getReconciliationStatus())) {
+        boolean wouldDowngradeReconciled = tracker.getReconciliationStatus() != null
+                && RECONCILED_STATUSES.contains(tracker.getReconciliationStatus())
+                && eventReconciliationStatus != null
+                && PENDING_RECONCILIATION_STATUSES.contains(eventReconciliationStatus);
+        if (eventReconciliationStatus != null && !EXPIRED_RECEIPT_STATUS.equals(tracker.getReconciliationStatus())
+                && !wouldDowngradeReconciled) {
             tracker.setReconciliationStatus(eventReconciliationStatus);
         }
         tracker.setUpdatedAt(Instant.now());
@@ -408,6 +436,69 @@ public class ReportProjectionService {
             statsRepository.upsertBreakdownDelta(
                     storeId, statDate, 1, cancelledAmount,
                     BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0);
+        }
+    }
+
+    @Transactional
+    public void handleOrderStatusChanged(DomainEvent event) {
+        requireEnabled();
+        if (event == null || event.payload() == null || !"order.status-changed".equals(event.eventType())) {
+            return;
+        }
+        JsonNode payload = event.payload();
+        if (!"DELIVERY_FAILED".equalsIgnoreCase(payload.path("status").asText(""))) {
+            return;
+        }
+        long orderId = positiveId(payload, "orderId");
+        Long storeId = payload.hasNonNull("storeId") ? positiveId(payload, "storeId") : null;
+        if (processedEventRepository.claim(event.eventId(), event.eventType(), orderId) == 0) {
+            return;
+        }
+        if (itemStatsRepository != null && storeId != null) {
+            LocalDate statDate = resolveStatDate(event, payload);
+            BigDecimal failedAmount = resolveOptionalAmountUnchecked(payload, "totalAmount").max(BigDecimal.ZERO);
+            statsRepository.upsertBreakdownDelta(
+                    storeId, statDate, 1, failedAmount,
+                    BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0);
+        }
+    }
+
+    @Transactional
+    public void handleRefundProcessed(DomainEvent event) {
+        requireEnabled();
+        if (event == null || event.payload() == null || !"refund.processed".equals(event.eventType())) {
+            return;
+        }
+        JsonNode payload = event.payload();
+        long orderId = positiveId(payload, "orderId");
+        if (processedEventRepository.claim(event.eventId(), event.eventType(), orderId) == 0) {
+            return;
+        }
+        var trackerOpt = trackerRepository.findByOrderId(orderId);
+        if (trackerOpt.isEmpty() || !trackerOpt.get().isContributed() || trackerOpt.get().getStoreId() == 0) {
+            return;
+        }
+        var tracker = trackerOpt.get();
+        BigDecimal refundAmount = resolveOptionalAmountUnchecked(payload, "amount").max(BigDecimal.ZERO);
+        if (refundAmount.signum() <= 0) {
+            return;
+        }
+        BigDecimal deductibleRevenue = refundAmount.min(nonNull(tracker.getRevenueAmount()));
+        BigDecimal deductibleTransfer = refundAmount.min(nonNull(tracker.getTransferAmount()));
+        if (deductibleRevenue.signum() > 0 || deductibleTransfer.signum() > 0) {
+            statsRepository.upsertStatsDelta(
+                    tracker.getStoreId(), tracker.getStatDate(), 0,
+                    deductibleRevenue.negate(), BigDecimal.ZERO, deductibleTransfer.negate());
+            BigDecimal deductibleReconciled = refundAmount.min(nonNull(tracker.getReconciledTransferAmount()));
+            if (deductibleReconciled.signum() > 0) {
+                statsRepository.upsertReconciliationDelta(
+                        tracker.getStoreId(), tracker.getStatDate(),
+                        deductibleReconciled.negate(), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+                tracker.setReconciledTransferAmount(nonNull(tracker.getReconciledTransferAmount()).subtract(deductibleReconciled));
+            }
+            tracker.setRevenueAmount(nonNull(tracker.getRevenueAmount()).subtract(deductibleRevenue));
+            tracker.setTransferAmount(nonNull(tracker.getTransferAmount()).subtract(deductibleTransfer));
+            tracker.setUpdatedAt(Instant.now());
         }
     }
 

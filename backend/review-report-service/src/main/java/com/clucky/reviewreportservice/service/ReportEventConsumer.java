@@ -22,13 +22,17 @@ public class ReportEventConsumer {
         this.eventMapper = eventMapper;
     }
 
-    @KafkaListener(topics = {"order.completed", "payment.confirmed", "order.cancelled"},
+    @KafkaListener(topics = {"order.completed", "payment.confirmed", "order.cancelled", "order.status-changed", "refund.processed"},
             groupId = "${spring.kafka.consumer.group-id:review-report-service}")
     public void onEvent(ConsumerRecord<String, String> record, Acknowledgment ack) {
         try {
             DomainEvent event = eventMapper.fromJson(record.value(), record.topic());
             if ("order.cancelled".equals(event.eventType())) {
                 projectionService.handleOrderCancelled(event);
+            } else if ("order.status-changed".equals(event.eventType())) {
+                projectionService.handleOrderStatusChanged(event);
+            } else if ("refund.processed".equals(event.eventType())) {
+                projectionService.handleRefundProcessed(event);
             } else {
                 projectionService.processProjectionEvent(event);
             }

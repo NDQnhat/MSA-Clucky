@@ -70,6 +70,15 @@ public class BranchNotificationDelivery {
     }
 
     private void defer(long id, int attempts) {
+        if (attempts >= 24) {
+            jdbc.update("""
+                    UPDATE notification_service.branch_notification_intents
+                    SET delivered_at=now(), attempt_count=attempt_count+1
+                    WHERE id=? AND delivered_at IS NULL
+                    """, id);
+            LOG.warn("event=branch_notification_delivery_abandoned intentId={} attempts={}", id, attempts);
+            return;
+        }
         int seconds = Math.min(600, 5 * (1 << Math.min(7, attempts)));
         jdbc.update("""
                 UPDATE notification_service.branch_notification_intents

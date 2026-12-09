@@ -119,11 +119,17 @@ public class EmailSenderService {
     public void dispatchNext() {
         maintain();
         if (!properties.enabled()) return;
+        for (int processed = 0; processed < 5 && !Thread.currentThread().isInterrupted(); processed++) {
+            if (!dispatchOne()) return;
+        }
+    }
+
+    private boolean dispatchOne() {
         var delivery = transactions.execute(transaction -> {
             var candidates = jdbc.queryForList("""
                     SELECT * FROM notification_service.email_logs
                     WHERE status='QUEUED' AND snapshot_version=1 AND expires_at>now() AND next_attempt_at<=now()
-                    ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                    ORDER BY sensitive DESC, next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
                     """);
             if (candidates.isEmpty()) return null;
             var row = candidates.getFirst();
@@ -139,7 +145,7 @@ public class EmailSenderService {
                     """, token, row.get("id"), number(row, "attempt_count") + 1, row.get("generation"));
             return jdbc.queryForMap("SELECT * FROM notification_service.email_logs WHERE id=?", row.get("id"));
         });
-        if (delivery == null) return;
+        if (delivery == null) return false;
         var saved = MDC.getCopyOfContextMap();
         try {
             MDC.put("correlationId", String.valueOf(delivery.get("correlation_id")));
@@ -163,16 +169,16 @@ public class EmailSenderService {
                 }
             } catch (Exception unavailable) {
                 finish(delivery, "SNAPSHOT_UNAVAILABLE");
-                return;
+                return true;
             }
             if (!((Timestamp) delivery.get("expires_at")).toInstant().isAfter(Instant.now())) {
                 finish(delivery, "EMAIL_EXPIRED");
-                return;
+                return true;
             }
             if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS(SELECT 1 FROM notification_service.email_logs
                     WHERE id=? AND claim_token=? AND status='SENDING' AND lease_until>now() AND expires_at>now())
-                    """, Boolean.class, delivery.get("id"), delivery.get("claim_token")))) return;
+                    """, Boolean.class, delivery.get("id"), delivery.get("claim_token")))) return true;
             try {
                 mailSender.send(message);
                 outcome = "SENT";
@@ -180,6 +186,7 @@ public class EmailSenderService {
                 outcome = classify(failure);
             }
             finish(delivery, outcome);
+            return true;
         } finally {
             if (saved == null) MDC.clear(); else MDC.setContextMap(saved);
         }
@@ -263,7 +270,8 @@ public class EmailSenderService {
 
     static boolean shouldRetry(String outcome, boolean sensitive, int cycleAttempts, int maxRetries,
             Instant expiresAt, long retryDelaySeconds, Instant now) {
-        if (!"SMTP_CONNECT_FAILED".equals(outcome) || expiresAt == null || retryDelaySeconds < 0) return false;
+        if (!java.util.Set.of("SMTP_CONNECT_FAILED", "SMTP_TRANSIENT_FAILED").contains(outcome)
+                || expiresAt == null || retryDelaySeconds < 0) return false;
         if (!sensitive && cycleAttempts >= maxRetries) return false;
         return expiresAt.isAfter(now.plusSeconds(retryDelaySeconds));
     }
@@ -272,7 +280,20 @@ public class EmailSenderService {
         if (failure instanceof org.springframework.mail.MailAuthenticationException) return "SMTP_AUTH_FAILED";
         var visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
         for (Throwable cause = failure; cause != null && visited.add(cause); cause = cause.getCause()) {
-            if (cause instanceof java.net.ConnectException || cause instanceof java.net.UnknownHostException) return "SMTP_CONNECT_FAILED";
+            if (cause instanceof java.net.ConnectException || cause instanceof java.net.UnknownHostException) {
+                return "SMTP_CONNECT_FAILED";
+            }
+            if (cause instanceof java.net.SocketTimeoutException
+                    || cause instanceof javax.net.ssl.SSLException
+                    || cause instanceof java.net.SocketException) {
+                return "SMTP_TRANSIENT_FAILED";
+            }
+            String msg = cause.getMessage();
+            if (msg != null && (msg.contains("421 ") || msg.contains("450 ") || msg.contains("451 ") || msg.contains("452 ")
+                    || msg.toLowerCase(java.util.Locale.ROOT).contains("timed out")
+                    || msg.toLowerCase(java.util.Locale.ROOT).contains("connection reset"))) {
+                return "SMTP_TRANSIENT_FAILED";
+            }
         }
         return "SMTP_OUTCOME_UNKNOWN";
     }

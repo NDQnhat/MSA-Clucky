@@ -63,7 +63,7 @@ public class ReviewService {
     @Transactional(readOnly = true)
     public ProductReviewSummaryDto getProductReviews(Long productId) {
         List<Review> reviews = reviewRepository.findByProductIdAndStatusOrderByCreatedAtDesc(productId, ReviewStatus.VISIBLE);
-        List<ReviewDto> dtoList = reviews.stream().map(this::toDto).toList();
+        List<ReviewDto> dtoList = toDtosWithReplies(reviews);
 
         double avg = reviews.isEmpty() ? 0.0 :
                 reviews.stream().mapToInt(Review::getRating).average().orElse(0.0);
@@ -74,9 +74,8 @@ public class ReviewService {
 
     @Transactional(readOnly = true)
     public List<ReviewDto> getMyReviews(Long customerId) {
-        return reviewRepository.findByCustomerIdAndStatusNotOrderByCreatedAtDesc(customerId, ReviewStatus.DELETED).stream()
-                .map(this::toDto)
-                .toList();
+        List<Review> reviews = reviewRepository.findByCustomerIdAndStatusNotOrderByCreatedAtDesc(customerId, ReviewStatus.DELETED);
+        return toDtosWithReplies(reviews);
     }
 
     @Transactional
@@ -273,19 +272,7 @@ public class ReviewService {
                     reviewPage.getTotalElements(), reviewPage.getTotalPages());
         }
 
-        List<Long> reviewIds = pageContent.stream().map(Review::getId).toList();
-        Map<Long, List<ReviewReplyDto>> repliesByReviewId = reviewReplyRepository
-                .findByReviewIdInOrderByCreatedAtAsc(reviewIds).stream()
-                .collect(Collectors.groupingBy(
-                        reply -> reply.getReview().getId(),
-                        Collectors.mapping(
-                                r -> new ReviewReplyDto(r.getId(), r.getResponderId(), r.getResponderRole(),
-                                        r.getContent(), r.getCreatedAt()),
-                                Collectors.toList())));
-
-        List<ReviewDto> dtos = pageContent.stream()
-                .map(review -> toDto(review, repliesByReviewId.getOrDefault(review.getId(), List.of())))
-                .toList();
+        List<ReviewDto> dtos = toDtosWithReplies(pageContent);
 
         return new PageResponse<>(dtos, reviewPage.getNumber(), reviewPage.getSize(),
                 reviewPage.getTotalElements(), reviewPage.getTotalPages());
@@ -410,12 +397,64 @@ public class ReviewService {
         if (review.getStatus() != ReviewStatus.HIDDEN) {
             ReviewStatus previousStatus = review.getStatus();
             review.setStatus(ReviewStatus.HIDDEN);
+            review.setModerationReason(normalizedReason);
             review.setUpdatedAt(OffsetDateTime.now());
+            Map<String, Object> afterMap = new LinkedHashMap<>();
+            afterMap.put("status", ReviewStatus.HIDDEN.name());
+            if (normalizedReason != null) afterMap.put("reason", normalizedReason);
             auditOutbox.record(actor, storeId, "HIDE_REVIEW", reviewId,
-                    Map.of("status", previousStatus.name()), Map.of("status", ReviewStatus.HIDDEN.name()));
+                    Map.of("status", previousStatus.name()), afterMap);
         }
         ReviewDto result = toDto(review);
         completeIdempotency("HIDE_REVIEW", actor.userId(), normalizedKey, 200, result);
+        return result;
+    }
+
+    @Transactional
+    public ReviewDto unhideReview(Long reviewId, HideReviewRequest request, String idempotencyKey) {
+        CurrentActor actor = CurrentActor.require();
+        if (actor.role() != Role.STORE_MANAGER && actor.role() != Role.ADMIN) {
+            throw new ForbiddenException("Access denied");
+        }
+        requireActorStoreIfScoped(actor);
+        String normalizedReason = normalizeReason(request == null ? null : request.reason());
+        Long expectedVersion = request == null ? null : request.version();
+        String normalizedKey = normalizeIdempotencyKey(idempotencyKey);
+
+        if (normalizedKey != null && idempotencyStore != null) {
+            Map<String, Object> hashPayload = new LinkedHashMap<>();
+            hashPayload.put("reviewId", reviewId);
+            hashPayload.put("reason", normalizedReason);
+            hashPayload.put("version", expectedVersion);
+            String requestHash = idempotencyStore.hashRequest(hashPayload);
+            Optional<ReviewDto> replayed = idempotencyStore.reserveOrReplay(
+                    "UNHIDE_REVIEW", actor.userId(), reviewId, normalizedKey, requestHash, ReviewDto.class);
+            if (replayed.isPresent()) {
+                return replayed.get();
+            }
+        }
+
+        Review review = reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new ResourceNotFoundException("Review not found"));
+        Long storeId = requireReviewStore(review, actor);
+        if (expectedVersion != null && !Objects.equals(expectedVersion, review.getVersion())) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        if (review.getStatus() == ReviewStatus.DELETED) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        if (review.getStatus() == ReviewStatus.HIDDEN) {
+            review.setStatus(ReviewStatus.VISIBLE);
+            review.setModerationReason(normalizedReason);
+            review.setUpdatedAt(OffsetDateTime.now());
+            Map<String, Object> afterMap = new LinkedHashMap<>();
+            afterMap.put("status", ReviewStatus.VISIBLE.name());
+            if (normalizedReason != null) afterMap.put("reason", normalizedReason);
+            auditOutbox.record(actor, storeId, "UNHIDE_REVIEW", reviewId,
+                    Map.of("status", ReviewStatus.HIDDEN.name()), afterMap);
+        }
+        ReviewDto result = toDto(review);
+        completeIdempotency("UNHIDE_REVIEW", actor.userId(), normalizedKey, 200, result);
         return result;
     }
 
@@ -459,9 +498,13 @@ public class ReviewService {
             review.setStatus(ReviewStatus.DELETED);
             review.setDeletedAt(now);
             review.setDeletedBy(actor.userId());
+            review.setModerationReason(normalizedReason);
             review.setUpdatedAt(now);
+            Map<String, Object> afterMap = new LinkedHashMap<>();
+            afterMap.put("status", ReviewStatus.DELETED.name());
+            if (normalizedReason != null) afterMap.put("reason", normalizedReason);
             auditOutbox.record(actor, storeId, "SOFT_DELETE_REVIEW", reviewId,
-                    Map.of("status", previousStatus.name()), Map.of("status", ReviewStatus.DELETED.name()));
+                    Map.of("status", previousStatus.name()), afterMap);
         }
         ReviewDto result = toDto(review);
         completeIdempotency("SOFT_DELETE_REVIEW", actor.userId(), normalizedKey, 200, result);
@@ -493,16 +536,27 @@ public class ReviewService {
         if (unresolved == null || unresolved.isEmpty()) {
             return;
         }
+        Map<Long, Long> resolvedByOrderId = new LinkedHashMap<>();
         for (Review item : unresolved) {
+            Long orderId = item.getOrderId();
+            if (orderId == null) {
+                continue;
+            }
+            if (resolvedByOrderId.containsKey(orderId)) {
+                Long cachedStoreId = resolvedByOrderId.get(orderId);
+                if (cachedStoreId != null && cachedStoreId > 0) {
+                    item.setStoreId(cachedStoreId);
+                }
+                continue;
+            }
             try {
-                Long resolvedStoreId = orderServiceClient.getOrderStoreId(item.getOrderId());
+                Long resolvedStoreId = orderServiceClient.getOrderStoreId(orderId);
+                resolvedByOrderId.put(orderId, resolvedStoreId);
                 if (resolvedStoreId != null && resolvedStoreId > 0) {
                     item.setStoreId(resolvedStoreId);
                 }
-            } catch (ApiException failure) {
-                if (failure.getCode() != ErrorCode.RESOURCE_NOT_FOUND && failure.getCode() != ErrorCode.FORBIDDEN) {
-                    throw failure;
-                }
+            } catch (RuntimeException failure) {
+                resolvedByOrderId.put(orderId, null);
             }
         }
     }
@@ -588,6 +642,29 @@ public class ReviewService {
         } catch (NumberFormatException ignored) {
             return null;
         }
+    }
+
+    private List<ReviewDto> toDtosWithReplies(List<Review> reviews) {
+        if (reviews == null || reviews.isEmpty()) {
+            return List.of();
+        }
+        List<Long> reviewIds = reviews.stream()
+                .map(Review::getId)
+                .filter(Objects::nonNull)
+                .toList();
+        Map<Long, List<ReviewReplyDto>> repliesByReviewId = reviewIds.isEmpty()
+                ? Map.of()
+                : reviewReplyRepository.findByReviewIdInOrderByCreatedAtAsc(reviewIds).stream()
+                        .filter(reply -> reply.getReview() != null && reply.getReview().getId() != null)
+                        .collect(Collectors.groupingBy(
+                                reply -> reply.getReview().getId(),
+                                Collectors.mapping(
+                                        r -> new ReviewReplyDto(r.getId(), r.getResponderId(), r.getResponderRole(),
+                                                r.getContent(), r.getCreatedAt()),
+                                        Collectors.toList())));
+        return reviews.stream()
+                .map(review -> toDto(review, repliesByReviewId.getOrDefault(review.getId(), List.of())))
+                .toList();
     }
 
     private ReviewDto toDto(Review review) {

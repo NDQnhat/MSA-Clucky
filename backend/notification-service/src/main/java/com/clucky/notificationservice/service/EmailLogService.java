@@ -21,7 +21,7 @@ import java.util.UUID;
 @Service
 public class EmailLogService {
     private static final Set<String> STATUSES = Set.of("QUEUED", "SENDING", "SENT", "FAILED", "EXPIRED");
-    private static final Set<String> FAILURES = Set.of("SMTP_CONNECT_FAILED", "SMTP_AUTH_FAILED", "SMTP_OUTCOME_UNKNOWN",
+    private static final Set<String> FAILURES = Set.of("SMTP_CONNECT_FAILED", "SMTP_TRANSIENT_FAILED", "SMTP_AUTH_FAILED", "SMTP_OUTCOME_UNKNOWN",
             "INVALID_TEMPLATE", "SNAPSHOT_UNAVAILABLE", "EMAIL_EXPIRED", "LEGACY_UNSNAPSHOTTED");
     private static final String SELECT = """
             SELECT email.*, (SELECT CASE WHEN failure.published_at IS NULL THEN 'PENDING' ELSE 'PUBLISHED' END
@@ -153,7 +153,7 @@ public class EmailLogService {
         Timestamp expiry = (Timestamp) row.get("expires_at");
         if (expiry == null || !expiry.toInstant().isAfter(Instant.now())) return "EXPIRED";
         if (number(row, "snapshot_version") != 1 || row.get("variables") == null) return "NO_SNAPSHOT";
-        if (row.get("last_error") == null || !Set.of("SMTP_CONNECT_FAILED", "SMTP_AUTH_FAILED").contains(row.get("last_error"))) return "UNSAFE_FAILURE";
+        if (row.get("last_error") == null || !Set.of("SMTP_CONNECT_FAILED", "SMTP_TRANSIENT_FAILED", "SMTP_AUTH_FAILED").contains(row.get("last_error"))) return "UNSAFE_FAILURE";
         return null;
     }
 

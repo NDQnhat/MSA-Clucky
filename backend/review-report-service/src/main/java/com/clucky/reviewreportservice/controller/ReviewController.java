@@ -159,6 +159,15 @@ public class ReviewController {
         return ResponseEntity.ok(hidden);
     }
 
+    @PutMapping("/{id}/unhide")
+    @PreAuthorize("hasAnyRole('STORE_MANAGER', 'ADMIN')")
+    public ResponseEntity<ReviewDto> unhideReview(@PathVariable @Positive Long id,
+            @Valid @RequestBody(required = false) HideReviewRequest request) {
+        String idempotencyKey = resolveIdempotencyKeyHeader();
+        ReviewDto restored = reviewService.unhideReview(id, request, idempotencyKey);
+        return ResponseEntity.ok(restored);
+    }
+
     @DeleteMapping("/{id}/moderation")
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<ReviewDto> softDeleteReview(

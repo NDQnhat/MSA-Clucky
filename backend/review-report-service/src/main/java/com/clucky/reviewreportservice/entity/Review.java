@@ -51,6 +51,9 @@ public class Review {
     @Column(name = "deleted_by")
     private Long deletedBy;
 
+    @Column(name = "moderation_reason", length = 500)
+    private String moderationReason;
+
     @OneToMany(mappedBy = "review", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @OrderBy("createdAt ASC")
     private List<ReviewReply> replies = new ArrayList<>();
@@ -176,6 +179,14 @@ public class Review {
 
     public void setDeletedBy(Long deletedBy) {
         this.deletedBy = deletedBy;
+    }
+
+    public String getModerationReason() {
+        return moderationReason;
+    }
+
+    public void setModerationReason(String moderationReason) {
+        this.moderationReason = moderationReason;
     }
 
     public List<ReviewReply> getReplies() {

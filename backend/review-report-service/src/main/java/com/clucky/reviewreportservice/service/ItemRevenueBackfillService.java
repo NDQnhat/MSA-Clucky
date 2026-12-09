@@ -151,8 +151,19 @@ public class ItemRevenueBackfillService {
             tracker.setTransferAmount(transfer);
             tracker.setOrderCompleted(true);
             tracker.setContributed(true);
+            boolean alreadyReconciled = tracker.isPaymentConfirmed()
+                    || "RECONCILED".equalsIgnoreCase(tracker.getReconciliationStatus());
+            BigDecimal reconciledAmt = BigDecimal.ZERO;
+            BigDecimal pendingAmt = BigDecimal.ZERO;
             if ("BANK_TRANSFER".equals(method) || transfer.signum() > 0) {
-                tracker.setPendingReconciliationAmount(transfer);
+                if (alreadyReconciled) {
+                    reconciledAmt = transfer;
+                    tracker.setReconciledTransferAmount(transfer);
+                    tracker.setReconciliationStatus("RECONCILED");
+                } else {
+                    pendingAmt = transfer;
+                    tracker.setPendingReconciliationAmount(transfer);
+                }
             }
 
             storeStatsRepository.upsertStatsDelta(
@@ -160,7 +171,7 @@ public class ItemRevenueBackfillService {
             if (transfer.signum() > 0) {
                 storeStatsRepository.upsertReconciliationDelta(
                         tracker.getStoreId(), tracker.getStatDate(),
-                        BigDecimal.ZERO, transfer, BigDecimal.ZERO, BigDecimal.ZERO);
+                        reconciledAmt, pendingAmt, BigDecimal.ZERO, BigDecimal.ZERO);
             }
         }
 

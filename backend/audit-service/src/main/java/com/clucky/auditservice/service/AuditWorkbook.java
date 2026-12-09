@@ -13,13 +13,15 @@ import java.util.List;
 import java.util.Map;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.xssf.streaming.SXSSFSheet;
+import org.apache.poi.xssf.streaming.SXSSFWorkbook;
 import org.apache.poi.xssf.usermodel.*;
 
 final class AuditWorkbook {
     private static final ZoneId VIETNAM = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss").withZone(VIETNAM);
     private static final String[] HEADERS = {"STT", "Thời gian (UTC+7)", "Hành động (mã)", "Loại đối tượng", "Mã đối tượng",
-            "Mã tài khoản", "Vai trò", "Mã chi nhánh", "Nghiệp vụ", "Mã sự kiện", "Mã tương quan"};
+            "Mã tài khoản", "Vai trò", "Mã chi nhánh", "Nghiệp vụ", "Chi tiết", "Mã sự kiện", "Mã tương quan"};
     private static final Map<String, String> ROLES = Map.of("ADMIN", "Quản trị hệ thống", "STORE_MANAGER", "Quản lý chi nhánh",
             "STAFF", "Tác nghiệp chi nhánh", "CUSTOMER", "Khách hàng", "SHIPPER", "Giao hàng", "SYSTEM", "Hệ thống",
             "INTERNAL_SERVICE", "Dịch vụ nội bộ");
@@ -31,32 +33,34 @@ final class AuditWorkbook {
     private AuditWorkbook() {}
 
     static byte[] write(List<AuditLog> entries, AuditLogQuery query, Instant exportedAt) {
-        try (XSSFWorkbook workbook = new XSSFWorkbook(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            workbook.getProperties().getCoreProperties().setTitle("Clucky - Nhật ký quản trị");
-            workbook.getProperties().getCoreProperties().setCreator("Clucky");
-            XSSFSheet sheet = workbook.createSheet("Nhật ký quản trị");
+        try (SXSSFWorkbook workbook = new SXSSFWorkbook(200); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            workbook.setCompressTempFiles(true);
+            XSSFWorkbook xssf = workbook.getXSSFWorkbook();
+            xssf.getProperties().getCoreProperties().setTitle("Clucky - Nhật ký quản trị");
+            xssf.getProperties().getCoreProperties().setCreator("Clucky");
+            SXSSFSheet sheet = workbook.createSheet("Nhật ký quản trị");
             sheet.setDisplayGridlines(false);
             sheet.setZoom(90);
             sheet.setDefaultRowHeightInPoints(32);
 
-            XSSFCellStyle title = style(workbook, "8F1216", "FFFFFF", true, 20);
-            XSSFFont titleFont = workbook.createFont();
+            XSSFCellStyle title = style(xssf, "8F1216", "FFFFFF", true, 20);
+            XSSFFont titleFont = xssf.createFont();
             titleFont.setFontName("Fredoka");
             titleFont.setFontHeightInPoints((short) 20);
             titleFont.setBold(true);
             titleFont.setColor(color("FFFFFF"));
             title.setFont(titleFont);
-            XSSFCellStyle subtitle = style(workbook, "16100D", "E4C76F", false, 11);
-            XSSFCellStyle metadata = style(workbook, "F5EDE0", "6B6259", false, 11);
-            XSSFCellStyle header = style(workbook, "8F1216", "FFFFFF", true, 11);
-            XSSFCellStyle[] body = {style(workbook, "FFFFFF", "16100D", false, 11), style(workbook, "FFF8ED", "16100D", false, 11)};
+            XSSFCellStyle subtitle = style(xssf, "16100D", "E4C76F", false, 11);
+            XSSFCellStyle metadata = style(xssf, "F5EDE0", "6B6259", false, 11);
+            XSSFCellStyle header = style(xssf, "8F1216", "FFFFFF", true, 11);
+            XSSFCellStyle[] body = {style(xssf, "FFFFFF", "16100D", false, 11), style(xssf, "FFF8ED", "16100D", false, 11)};
             XSSFCellStyle[] dates = new XSSFCellStyle[2];
             for (int band = 0; band < body.length; band++) {
                 body[band].setBorderBottom(BorderStyle.HAIR);
                 body[band].setBottomBorderColor(color("E8E2D9"));
-                dates[band] = workbook.createCellStyle();
+                dates[band] = xssf.createCellStyle();
                 dates[band].cloneStyleFrom(body[band]);
-                dates[band].setDataFormat(workbook.createDataFormat().getFormat("dd/mm/yyyy hh:mm:ss"));
+                dates[band].setDataFormat(xssf.createDataFormat().getFormat("dd/mm/yyyy hh:mm:ss"));
             }
 
             banner(sheet, 0, "CLUCKY  |  NHẬT KÝ QUẢN TRỊ", title, 42);
@@ -64,10 +68,10 @@ final class AuditWorkbook {
             banner(sheet, 2, "Số bản ghi: " + entries.size() + "   •   Xuất lúc: " + TIME.format(exportedAt), metadata, 26);
             String filters = filters(query);
             banner(sheet, 3, "Bộ lọc: " + filters, metadata, filters.length() > 140 ? 56 : 36);
-            banner(sheet, 4, "Mã tài khoản/chi nhánh là ID hệ thống. Mã sự kiện và mã tương quan được giữ tại cột J–K (đang ẩn).", metadata, 26);
+            banner(sheet, 4, "Mã tài khoản/chi nhánh là ID hệ thống. Mã sự kiện và mã tương quan được giữ tại cột K–L (đang ẩn).", metadata, 26);
             Row heading = sheet.createRow(5);
             heading.setHeightInPoints(34);
-            int[] widths = {7, 24, 34, 22, 18, 18, 27, 18, 29, 42, 42};
+            int[] widths = {7, 24, 34, 22, 18, 18, 27, 18, 29, 48, 42, 42};
             for (int column = 0; column < HEADERS.length; column++) {
                 Cell cell = heading.createCell(column);
                 cell.setCellValue(HEADERS[column]);
@@ -78,9 +82,12 @@ final class AuditWorkbook {
                 AuditLog entry = entries.get(index);
                 Row row = sheet.createRow(index + 6);
                 int band = index % 2;
+                String detailText = entry.getDetail() == null || entry.getDetail().isEmpty()
+                        ? "—" : entry.getDetail().toString();
+                if (detailText.length() > 1000) detailText = detailText.substring(0, 997) + "...";
                 Object[] values = {index + 1, null, entry.getAction(), entry.getTargetType(), entry.getTargetId(),
                         entry.getActorId(), label(ROLES, entry.getActorRole()), entry.getStoreId(),
-                        label(DOMAINS, entry.getSourceService()), entry.getEventId(), entry.getCorrelationId()};
+                        label(DOMAINS, entry.getSourceService()), detailText, entry.getEventId(), entry.getCorrelationId()};
                 for (int column = 0; column < values.length; column++) {
                     Cell cell = row.createCell(column);
                     cell.setCellStyle(body[band]);
@@ -93,18 +100,19 @@ final class AuditWorkbook {
             }
             sheet.createFreezePane(2, 6);
             sheet.setAutoFilter(new CellRangeAddress(5, Math.max(5, entries.size() + 5), 0, HEADERS.length - 1));
-            sheet.setColumnHidden(9, true);
             sheet.setColumnHidden(10, true);
+            sheet.setColumnHidden(11, true);
             sheet.setRepeatingRows(new CellRangeAddress(0, 5, -1, -1));
             sheet.setFitToPage(true);
             sheet.getPrintSetup().setLandscape(true);
             sheet.getPrintSetup().setPaperSize(PrintSetup.A4_PAPERSIZE);
             sheet.getPrintSetup().setFitWidth((short) 1);
             sheet.getPrintSetup().setFitHeight((short) 0);
-            workbook.setPrintArea(0, 0, 8, 0, Math.max(5, entries.size() + 5));
+            workbook.setPrintArea(0, 0, 9, 0, Math.max(5, entries.size() + 5));
             sheet.getFooter().setLeft("Clucky • Nhật ký quản trị");
             sheet.getFooter().setRight("Trang &P / &N");
             workbook.write(output);
+            workbook.dispose();
             return output.toByteArray();
         } catch (IOException failure) {
             throw new IllegalStateException("Could not generate audit workbook", failure);
@@ -130,7 +138,7 @@ final class AuditWorkbook {
         return style;
     }
 
-    private static void banner(XSSFSheet sheet, int index, String text, CellStyle style, int height) {
+    private static void banner(Sheet sheet, int index, String text, CellStyle style, int height) {
         Row row = sheet.createRow(index);
         row.setHeightInPoints(height);
         for (int column = 0; column < HEADERS.length; column++) row.createCell(column).setCellStyle(style);
