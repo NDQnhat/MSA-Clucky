@@ -54,9 +54,9 @@ class ValidationServiceComboSelectionsTest {
                 fixedOption,
                 new ProductOption(14L, product, "Size", "Large", BigDecimal.valueOf(20000), true)
         );
-        when(options.findByProductId(10L)).thenReturn(productOptions);
+        when(options.findByProductIdIn(argThat(ids -> ids != null && ids.contains(10L)))).thenReturn(productOptions);
         topping = new ProductTopping(21L, product, "Cheese sauce", BigDecimal.valueOf(10000));
-        when(toppings.findByProductId(10L)).thenReturn(List.of(topping));
+        when(toppings.findByProductIdIn(argThat(ids -> ids != null && ids.contains(10L)))).thenReturn(List.of(topping));
 
         combo = new Combo();
         combo.setId(5L);
@@ -67,10 +67,10 @@ class ValidationServiceComboSelectionsTest {
         combo.setItems(List.of(comboItem));
         when(combos.findByIdWithItems(5L)).thenReturn(Optional.of(combo));
 
-        when(storeProducts.findByStoreIdAndProductId(1L, 10L))
-                .thenReturn(Optional.of(new StoreProduct(1L, store, product, BigDecimal.valueOf(50000), true, false)));
-        when(inventories.findByStoreIdAndProductId(1L, 10L))
-                .thenReturn(Optional.of(new StoreInventory(1L, store, product, 20, 0, null)));
+        when(storeProducts.findByStoreIdAndProductIdIn(eq(1L), argThat(ids -> ids != null && ids.contains(10L))))
+                .thenReturn(List.of(new StoreProduct(1L, store, product, BigDecimal.valueOf(50000), true, false)));
+        when(inventories.findByStoreIdAndProductIdIn(eq(1L), argThat(ids -> ids != null && ids.contains(10L))))
+                .thenReturn(List.of(new StoreInventory(1L, store, product, 20, 0, null)));
     }
 
     @Test
@@ -150,6 +150,54 @@ class ValidationServiceComboSelectionsTest {
 
         assertFalse(response.isValid());
         assertTrue(response.getMessage().contains("không thuộc món"));
+    }
+
+    @Test
+    void batchesRepositoryLookupsAcrossMultipleDistinctItems() {
+        Store store = stores.findById(1L).orElseThrow();
+        Product secondProduct = new Product();
+        secondProduct.setId(20L);
+        secondProduct.setName("Fries");
+        secondProduct.setBasePrice(BigDecimal.valueOf(25000));
+        secondProduct.setIsActive(true);
+
+        when(products.findAllById(any())).thenReturn(List.of(product, secondProduct));
+        when(storeProducts.findByStoreIdAndProductIdIn(eq(1L), any())).thenReturn(List.of(
+                new StoreProduct(1L, store, product, BigDecimal.valueOf(50000), true, false),
+                new StoreProduct(2L, store, secondProduct, BigDecimal.valueOf(25000), true, false)
+        ));
+        when(inventories.findByStoreIdAndProductIdIn(eq(1L), any())).thenReturn(List.of(
+                new StoreInventory(1L, store, product, 20, 0, null),
+                new StoreInventory(2L, store, secondProduct, 15, 0, null)
+        ));
+
+        ValidationDto.ValidateItemRequest standalone = new ValidationDto.ValidateItemRequest();
+        standalone.setProductId(20L);
+        standalone.setQuantity(2);
+
+        ValidationDto.ValidateItemRequest comboReq = new ValidationDto.ValidateItemRequest();
+        comboReq.setComboId(5L);
+        comboReq.setQuantity(1);
+        comboReq.setComboSelections(List.of());
+
+        ValidationDto.Request request = new ValidationDto.Request();
+        request.setStoreId(1L);
+        request.setItems(List.of(standalone, comboReq));
+
+        ValidationDto.Response response = service.validateOrderItems(request);
+
+        assertTrue(response.isValid(), response.getMessage());
+        assertEquals(BigDecimal.valueOf(170000), response.getSubtotal());
+        verify(products, times(1)).findAllById(any());
+        verify(storeProducts, times(1)).findByStoreIdAndProductIdIn(eq(1L), any());
+        verify(inventories, times(1)).findByStoreIdAndProductIdIn(eq(1L), any());
+        verify(options, times(1)).findByProductIdIn(any());
+        verify(toppings, times(1)).findByProductIdIn(any());
+        verify(products, never()).findById(any());
+        verify(storeProducts, never()).findByStoreIdAndProductId(any(), any());
+        verify(inventories, never()).findByStoreIdAndProductId(any(), any());
+        verify(options, never()).findByProductId(any());
+        verify(toppings, never()).findByProductId(any());
     }
 
     private ValidationDto.Response validate(List<ValidationDto.ComboSelectionRequest> selections) {

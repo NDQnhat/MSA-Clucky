@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -13,6 +14,8 @@ import java.util.Optional;
 public interface StoreInventoryRepository extends JpaRepository<StoreInventory, Long> {
 
     Optional<StoreInventory> findByStoreIdAndProductId(Long storeId, Long productId);
+
+    List<StoreInventory> findByStoreIdAndProductIdIn(Long storeId, Collection<Long> productIds);
 
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT si FROM StoreInventory si WHERE si.store.id = :storeId AND si.product.id = :productId")

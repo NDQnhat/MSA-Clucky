@@ -104,7 +104,7 @@ public final class AdminCatalogSelfCheck {
         combo.getItems().add(new com.clucky.catalogstoreservice.entity.ComboItem(3L, combo, product, 1, 11L));
         var products = (com.clucky.catalogstoreservice.repository.ProductRepository) Proxy.newProxyInstance(
                 StoreRepository.class.getClassLoader(), new Class<?>[]{com.clucky.catalogstoreservice.repository.ProductRepository.class},
-                (proxy, method, arguments) -> Optional.of(product));
+                (proxy, method, arguments) -> "findAllById".equals(method.getName()) ? List.of(product) : Optional.of(product));
         var combos = (com.clucky.catalogstoreservice.repository.ComboRepository) Proxy.newProxyInstance(
                 StoreRepository.class.getClassLoader(), new Class<?>[]{com.clucky.catalogstoreservice.repository.ComboRepository.class},
                 (proxy, method, arguments) -> switch (method.getName()) {

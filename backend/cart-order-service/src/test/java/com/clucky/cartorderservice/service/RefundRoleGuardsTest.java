@@ -303,4 +303,49 @@ class RefundRoleGuardsTest {
         assertEquals(2, refund.getBankDetailsVersion());
         verifyNoInteractions(paymentClient);
     }
+
+    @Test
+    void getRefundRequestsBatchesOrderLookupsWithoutNPlusOne() {
+        actor("ADMIN", null);
+        Order o1 = new Order();
+        o1.setId(101L);
+        o1.setOrderCode("ORD-101");
+        o1.setCustomerId(1L);
+        o1.setStoreId(10L);
+        o1.setTotalAmount(BigDecimal.valueOf(50000));
+
+        Order o2 = new Order();
+        o2.setId(102L);
+        o2.setOrderCode("ORD-102");
+        o2.setCustomerId(2L);
+        o2.setStoreId(10L);
+        o2.setTotalAmount(BigDecimal.valueOf(80000));
+
+        RefundRequest r1 = new RefundRequest();
+        r1.setId(1L);
+        r1.setOrderId(101L);
+        r1.setCustomerId(1L);
+        r1.setStatus("PENDING");
+        r1.setAmount(BigDecimal.valueOf(50000));
+
+        RefundRequest r2 = new RefundRequest();
+        r2.setId(2L);
+        r2.setOrderId(102L);
+        r2.setCustomerId(2L);
+        r2.setStatus("APPROVED");
+        r2.setAmount(BigDecimal.valueOf(80000));
+
+        var pageable = org.springframework.data.domain.PageRequest.of(0, 20);
+        when(refundRepo.findRefundRequests(null, null, null, null, pageable))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(r1, r2), pageable, 2));
+        when(orderRepo.findAllById(java.util.Set.of(101L, 102L))).thenReturn(List.of(o1, o2));
+
+        var result = service.getRefundRequests(null, null, null, null, pageable);
+
+        assertEquals(2, result.content().size());
+        assertEquals("ORD-101", result.content().get(0).orderCode());
+        assertEquals("ORD-102", result.content().get(1).orderCode());
+        verify(orderRepo, times(1)).findAllById(java.util.Set.of(101L, 102L));
+        verify(orderRepo, never()).findById(any());
+    }
 }

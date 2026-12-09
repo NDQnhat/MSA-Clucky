@@ -214,6 +214,41 @@ class ReviewSafetyTest {
         verify(repository, never()).delete(any(Review.class));
     }
 
+    @Test
+    void productAndCustomerReviewListsBatchLoadRepliesWithoutNPlusOne() {
+        ReviewRepository repository = mock(ReviewRepository.class);
+        ReviewReplyRepository replyRepository = mock(ReviewReplyRepository.class);
+        ReviewService service = new ReviewService(repository, mock(OrderServiceClient.class),
+                replyRepository, mock(ReviewAuditOutbox.class));
+
+        Review r1 = new Review(7L, 20L, 10L, 5, "Great food");
+        r1.setId(1L);
+        Review r2 = new Review(8L, 20L, 11L, 4, "Good combo");
+        r2.setId(2L);
+        ReviewReply reply1 = new ReviewReply(r1, 2L, "STAFF", "Thanks!");
+        ReviewReply reply2 = new ReviewReply(r2, 2L, "STAFF", "Glad you liked it!");
+
+        when(repository.findByProductIdAndStatusOrderByCreatedAtDesc(20L, ReviewStatus.VISIBLE))
+                .thenReturn(List.of(r1, r2));
+        when(repository.findByCustomerIdAndStatusNotOrderByCreatedAtDesc(7L, ReviewStatus.DELETED))
+                .thenReturn(List.of(r1, r2));
+        when(replyRepository.findByReviewIdInOrderByCreatedAtAsc(List.of(1L, 2L)))
+                .thenReturn(List.of(reply1, reply2));
+
+        var productSummary = service.getProductReviews(20L);
+        assertEquals(2, productSummary.reviews().size());
+        assertEquals(1, productSummary.reviews().get(0).replies().size());
+        assertEquals("Thanks!", productSummary.reviews().get(0).replies().get(0).content());
+        assertEquals("Glad you liked it!", productSummary.reviews().get(1).replies().get(0).content());
+
+        var myReviews = service.getMyReviews(7L);
+        assertEquals(2, myReviews.size());
+        assertEquals(1, myReviews.get(0).replies().size());
+
+        verify(replyRepository, times(2)).findByReviewIdInOrderByCreatedAtAsc(List.of(1L, 2L));
+        verify(replyRepository, never()).findByReviewIdOrderByCreatedAtAsc(any());
+    }
+
     private void authenticate(String role) {
         Jwt jwt = Jwt.withTokenValue("test-token").header("alg", "HS256")
                 .subject("7").claim("role", role).build();
