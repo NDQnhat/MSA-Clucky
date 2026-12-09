@@ -15,7 +15,6 @@ function reasons() {
   { value: 'CUSTOMER_ABSENT', label: i18n.t("shipping:ui.customerIsNotAtTheDeliveryAddress") },
   { value: 'WRONG_ADDRESS', label: i18n.t("shipping:ui.incorrectOrIncompleteAddress") },
   { value: 'ACCESS_BLOCKED', label: i18n.t("shipping:ui.deliveryAreaCannotBeAccessed") },
-  { value: 'ACCESS_BLOCKED', label: i18n.t("shipping:ui.cannotEnterTheDeliveryArea") },
   { value: 'CUSTOMER_REFUSED', label: i18n.t("shipping:ui.customerRefusedTheDelivery") },
   { value: 'DAMAGED_ITEMS', label: i18n.t("shipping:ui.foodWasDamagedOrSpilled") },
   { value: 'RIDER_INCIDENT', label: i18n.t("shipping:ui.riderOrVehicleIncident") },
@@ -143,7 +142,7 @@ function ShipmentRouteMap({ tracking, serverOffset }: { tracking: ShipmentSimula
       window.cancelAnimationFrame(frame);
       marker.remove(); startMarker.remove(); endMarker.remove(); map.remove();
     };
-  }, [points, token, currentLocale.language, tracking.attemptNumber, tracking.deliveryStartedAt, tracking.deliveryDueAt, tracking.status, tracking.failedAt, tracking.completedAt]);
+  }, [points, token, currentLocale.language, tracking.attemptNumber]);
 
   if (points.length < 2) return <Alert type="warning" showIcon message={i18n.t("shipping:ui.noValidMapboxRouteConnectsTheStoreToTheCustomerCheckTheCoordinatesAndDelivery")} />;
   return <div className={styles.mapWrap}>
@@ -280,7 +279,9 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
       {activeDelivery && <Button danger block onClick={() => begin('fail')}>{i18n.t("shipping:ui.simulateDeliveryFailureInTransit")}</Button>}
       {failed && !closed && <Space wrap className={styles.actions}>
         {!returned && <Button onClick={() => begin('return')}>{i18n.t("shipping:ui.confirmItemsReturnedToStoreSimulation")}</Button>}
-        {manager && returned && <Button type="primary" onClick={() => begin('retry')}>{i18n.t("shipping:ui.createAnotherDeliveryAttemptSimulation")}</Button>}
+        {manager && returned && (tracking.attemptNumber ?? 1) < (tracking.maxAttempts ?? 2) && (
+          <Button type="primary" onClick={() => begin('retry')}>{i18n.t("shipping:ui.createAnotherDeliveryAttemptSimulation")}</Button>
+        )}
         {manager && returned && <Button danger onClick={() => begin('close')}>{i18n.t("shipping:ui.closeCaseDeliveryUnsuccessful")}</Button>}
         {!manager && returned && <Tag>{i18n.t("shipping:ui.awaitAManagerSDecisionToRetryOrCloseThisDelivery")}</Tag>}
       </Space>}

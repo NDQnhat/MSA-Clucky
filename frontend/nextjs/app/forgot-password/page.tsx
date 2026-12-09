@@ -42,7 +42,7 @@ export default function ForgotPasswordPage() {
     setError(null);
     setSuccess(null);
     const identifier = channel === "SMS" ? contact.replace(/[\s()-]/g, "") : contact.trim();
-    if (!(channel === "SMS" ? /^0\d{9}$/.test(identifier) : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier))) {
+    if (!(channel === "SMS" ? /^(0\d{9}|\+[1-9]\d{7,14})$/.test(identifier) : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier))) {
       setError(channel === "SMS" ? "auth.validation.phoneFormat" : "auth.validation.registeredEmail");
       return;
     }

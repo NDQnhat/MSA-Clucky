@@ -49,20 +49,27 @@ const formatVnd = (val: number) => {
 const businessDate = (date: Date = new Date()) => date.toLocaleDateString("en-CA", { timeZone: "Asia/Ho_Chi_Minh" });
 
 export function fromBackendBankTxToItem(
-  b: BackendBankTransaction,
+  b: BackendBankTransaction & { bank?: string; status?: string; direction?: string },
   storeId?: string,
   storeName?: string,
 ): BankTransactionItem {
+  const mappedStatus = b.status === "MATCHED"
+    ? "RECONCILED"
+    : b.status === "LATE_RECEIPT" || b.status === "IGNORED"
+      ? "UNASSIGNED"
+      : b.matchedOrderCode
+        ? "RECONCILED"
+        : "UNASSIGNED";
   return {
     id: String(b.id),
     bankTxId: b.bankTxId,
-    gateway: "MBBank",
-    accountNumber: b.bankAccount || "0387654321",
+    gateway: b.bank || "SePay",
+    accountNumber: b.bankAccount || "—",
     amount: b.amount,
     content: b.content,
     transactionDate: b.receivedAt,
     referenceCode: b.bankTxId,
-    status: b.matchedOrderCode ? "RECONCILED" : "UNASSIGNED",
+    status: mappedStatus,
     orderCode: b.matchedOrderCode || undefined,
     storeId: storeId || "1",
     storeName: storeName || "Clucky",

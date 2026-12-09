@@ -55,6 +55,7 @@ export interface AdminOrder {
   refundStatus?: "PENDING" | "APPROVED" | "REJECTED" | "REFUNDED" | "PROCESSING" | "WAITING_BANK_DETAILS";
   refundData?: BackendRefund;
   updatedAt?: string;
+  version?: number;
   timeline?: {
     status: AdminOrderStatus;
     title: string;

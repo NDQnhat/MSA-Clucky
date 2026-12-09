@@ -35,7 +35,10 @@ export function subscribeSession(listener: () => void) {
 function publish(user: SessionUser | null, broadcast = false) {
   const changed = state.user?.userId !== user?.userId;
   if (changed && state.user && typeof window !== "undefined") {
-    try { localStorage.removeItem(`clucky_profile_ui_v1:${state.user.userId}`); } catch {}
+    try {
+      localStorage.removeItem(`clucky_profile_ui_v1:${state.user.userId}`);
+      localStorage.removeItem("clucky_assistant_session_id");
+    } catch {}
   }
   state = { user, ready: true, error: null, revision: state.revision + (changed ? 1 : 0) };
   listeners.forEach(listener => listener());

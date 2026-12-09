@@ -224,6 +224,7 @@ export function mapBackendOrderToAdminOrder(be: BackendOrder, images: OrderItemI
     time: be.createdAt,
     createdAt: be.createdAt,
     updatedAt: be.updatedAt,
+    version: be.version,
     timeline,
   };
 }
@@ -334,9 +335,9 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
         user?.role === "ADMIN" || !user?.storeId ? undefined : Number(user.storeId);
       const canReadRefunds = user?.role === "ADMIN" || user?.role === "STORE_MANAGER";
       const [remoteOrders, remoteRefunds, images] = await Promise.all([
-        ordersApi.list({ storeId: storeIdParam }),
+        ordersApi.list({ storeId: storeIdParam, size: 200 }),
         canReadRefunds
-          ? refundsApi.list({ storeId: storeIdParam }).catch(() => [] as BackendRefund[])
+          ? refundsApi.list({ storeId: storeIdParam, size: 200 }).catch(() => [] as BackendRefund[])
           : Promise.resolve([] as BackendRefund[]),
         loadOrderItemImages(),
       ]);
@@ -416,7 +417,11 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
       setActionError("");
       try {
         if (action.type === "STATUS") {
-          const saved = await ordersApi.updateStatus(id, action.status, action.reason);
+          const saved = await ordersApi.updateStatus(id, {
+            status: action.status,
+            note: action.reason,
+            version: order.version,
+          });
           if (revision !== getSessionState().revision) return false;
           latest.current = latest.current.map((entry) => {
             if (entry.id !== id) return entry;

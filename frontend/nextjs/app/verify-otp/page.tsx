@@ -66,7 +66,7 @@ function VerifyOtpForm() {
     const task = startDeferred();
     setError(null);
     setSuccess(null);
-    if (!/^0\d{9,10}$/.test(phone) || !challengeId) {
+    if (!/^(0\d{9}|\+[1-9]\d{7,14})$/.test(phone) || !challengeId) {
       setError("auth.validation.registrationChallengeRequired");
       return;
     }
@@ -89,7 +89,7 @@ function VerifyOtpForm() {
   };
 
   const resend = async () => {
-    if (!/^0\d{9,10}$/.test(phone) || cooldown > 0 || loading || resending) return;
+    if (!/^(0\d{9}|\+[1-9]\d{7,14})$/.test(phone) || cooldown > 0 || loading || resending) return;
     const task = startDeferred();
     setResending(true);
     setError(null);

@@ -332,7 +332,7 @@ export const StoresPage: React.FC = () => {
                 aria-label={t('business:stores.temporarilyClose')}
               />
             </Tooltip>
-          ) : (
+          ) : (isAdmin || record.status !== 'INACTIVE') ? (
             <Tooltip title={t("business:stores.reopen")}>
               <Button
                 type="text"
@@ -343,7 +343,7 @@ export const StoresPage: React.FC = () => {
                 aria-label={t('business:stores.reopen')}
               />
             </Tooltip>
-          )}
+          ) : null}
           {isAdmin && <Button danger disabled={saving || record.status === 'INACTIVE'} onClick={() => { setDeactivationError(''); setDeactivation(record); }}>{t("business:stores.inactive")}</Button>}
         </Space>
       ),

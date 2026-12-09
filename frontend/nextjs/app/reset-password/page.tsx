@@ -41,7 +41,7 @@ function ResetPasswordForm() {
       setError("auth.validation.confirmMismatch");
       return;
     }
-    if (!(channel === "SMS" ? /^0\d{9,10}$/.test(identifier) : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier))) {
+    if (!(channel === "SMS" ? /^(0\d{9}|\+[1-9]\d{7,14})$/.test(identifier) : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier))) {
       setError("auth.validation.recoveryRequired");
       return;
     }

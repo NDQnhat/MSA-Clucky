@@ -198,7 +198,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
         if (!effectiveStoreId) throw new Error(t('business:posUi.noBranch'));
         const [productsData, combosData] = await Promise.all([
           catalogApi.listProducts({ storeId: effectiveStoreId, activeOnly: true }, controller.signal),
-          catalogApi.listCombos(true, controller.signal),
+          catalogApi.listCombos(true, controller.signal, effectiveStoreId),
         ]);
 
         if (!active) return;
@@ -590,12 +590,13 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
   const pointsDiscount = Math.max(0, Number(activeQuote?.pointsAmount ?? 0));
   const maxRedeemablePoints = Math.max(0, Number(activeQuote?.maxRedeemablePoints ?? 0));
   const hasDiscount = voucherDiscount > 0 || tierDiscount > 0 || pointsDiscount > 0;
-  const effectiveCashTendered = cashTenderedInput >= totalAmount ? cashTenderedInput : totalAmount;
-  const effectiveCashChange = Math.max(0, effectiveCashTendered - totalAmount);
+  const roundedCashDue = Math.round(totalAmount / 1000) * 1000;
+  const effectiveCashTendered = cashTenderedInput >= roundedCashDue ? cashTenderedInput : roundedCashDue;
+  const effectiveCashChange = Math.max(0, effectiveCashTendered - roundedCashDue);
 
   useEffect(() => {
-    setCashTenderedInput((prev) => (prev < totalAmount ? totalAmount : prev));
-  }, [totalAmount]);
+    setCashTenderedInput((prev) => (prev < roundedCashDue ? roundedCashDue : prev));
+  }, [roundedCashDue]);
 
   useEffect(() => {
     if (!open) return;

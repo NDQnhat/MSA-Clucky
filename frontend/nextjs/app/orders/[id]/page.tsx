@@ -149,21 +149,40 @@ export default function OrderTrackingPage({
     if (!order?.id) return;
     let active = true;
     const isNumeric = /^\d+$/.test(order.id);
-    if (isNumeric) {
-      refundApi.list({ orderId: Number(order.id) }).then((list) => {
-        if (active && Array.isArray(list) && list.length > 0) {
-          setRefund(list[0]);
-          setBankForm({
-            bankBin: list[0].bankBin || "",
-            bankName: list[0].bankName || "",
-            accountNumber: list[0].accountNumber || list[0].bankAccountNo || "",
-            accountHolderName: list[0].accountHolderName || list[0].bankAccountName || "",
-          });
+    if (!isNumeric) return;
+    let pollTimer: number | undefined;
+    const loadRefund = async () => {
+      try {
+        const list = await refundApi.list({ orderId: Number(order.id) });
+        if (!active) return;
+        const latest = Array.isArray(list) && list.length > 0 ? list[0] : null;
+        if (latest) {
+          setRefund(latest);
+          setBankForm((prev) => ({
+            bankBin: prev.bankBin || latest.bankBin || "",
+            bankName: prev.bankName || latest.bankName || "",
+            accountNumber: prev.accountNumber || latest.accountNumber || latest.bankAccountNo || "",
+            accountHolderName: prev.accountHolderName || latest.accountHolderName || latest.bankAccountName || "",
+          }));
         }
-      }).catch(() => {});
-    }
-    return () => { active = false; };
-  }, [order?.id, order?.status]);
+        const shouldContinuePolling = ["CANCELLED", "DELIVERY_FAILED"].includes(order.status)
+          && ["BANK_TRANSFER", "SPLIT"].includes(order.paymentMethod)
+          && latest?.status !== "REFUNDED";
+        if (shouldContinuePolling && active) {
+          pollTimer = window.setTimeout(() => void loadRefund(), 6000);
+        }
+      } catch {
+        if (active && ["CANCELLED", "DELIVERY_FAILED"].includes(order.status)) {
+          pollTimer = window.setTimeout(() => void loadRefund(), 8000);
+        }
+      }
+    };
+    void loadRefund();
+    return () => {
+      active = false;
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+    };
+  }, [order?.id, order?.status, order?.paymentMethod]);
 
   useEffect(() => {
     if (refund?.id && refund.status === "REFUNDED") {
@@ -207,7 +226,7 @@ export default function OrderTrackingPage({
     order.paymentMethod === "BANK_TRANSFER" &&
     order.paymentStatus === "PENDING" &&
     order.status === "PENDING_PAYMENT";
-  const terminal = ["COMPLETED", "CANCELLED"].includes(order.status);
+  const terminal = ["COMPLETED", "CANCELLED", "DELIVERY_FAILED"].includes(order.status);
   const currentShipment = shipmentTracking?.orderId === Number(order.id) ? shipmentTracking : null;
   const codMockPaid = order.type === "DELIVERY" && order.paymentMethod === "COD"
     && order.paymentStatus === "PENDING"
@@ -505,7 +524,7 @@ export default function OrderTrackingPage({
                   {t("business.id.cancelThisOrder")}
                 </button>
               )}
-              {!refund?.status && !order.refundStatus && ["CANCELLED", "DELIVERY_FAILED"].includes(order.status) && order.paymentMethod === "BANK_TRANSFER" && order.paymentStatus === "PAID" && (
+              {(!refund?.status || refund.status === "REJECTED") && (!order.refundStatus || order.refundStatus === "REJECTED") && ["CANCELLED", "DELIVERY_FAILED"].includes(order.status) && order.paymentMethod === "BANK_TRANSFER" && (order.paymentStatus === "PAID" || order.paymentStatus === "PENDING") && (
                 <button
                   type="button"
                   className={styles.outlineButton}
@@ -710,10 +729,23 @@ export default function OrderTrackingPage({
                 }
                 if (activeRefundStatus === "REJECTED") {
                   return (
-                    <p className={styles.refundNotice} style={{ background: "#fef2f2", borderColor: "#fecaca", color: "#b91c1c" }}>
-                      <CircleAlert size={16} />{" "}
-                      {t("business.id.refundRejectedNotice")}{refund?.reviewNote ? ` (${refund.reviewNote})` : ""}
-                    </p>
+                    <div style={{ marginTop: "14px" }}>
+                      <p className={styles.refundNotice} style={{ background: "#fef2f2", borderColor: "#fecaca", color: "#b91c1c" }}>
+                        <CircleAlert size={16} />{" "}
+                        {t("business.id.refundRejectedNotice")}{refund?.reviewNote ? ` (${refund.reviewNote})` : ""}
+                      </p>
+                      <button
+                        type="button"
+                        className={styles.outlineButton}
+                        style={{ fontSize: "13px", padding: "8px 16px", marginTop: "8px" }}
+                        onClick={() => {
+                          setCreateRefundForm({ bankBin: "", bankName: "", accountNumber: "", accountHolderName: "", reason: "" });
+                          setCreateRefundOpen(true);
+                        }}
+                      >
+                        <RotateCcw size={15} /> {t("business.id.requestRefund")}
+                      </button>
+                    </div>
                   );
                 }
                 if (!activeRefundStatus && ["CANCELLED", "DELIVERY_FAILED"].includes(order.status) && order.paymentMethod === "BANK_TRANSFER" && order.paymentStatus === "PAID") {

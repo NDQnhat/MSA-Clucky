@@ -289,7 +289,7 @@ export const cartApi = {
   mergeCart: (guestSessionId: string) =>
     request<BackendCartDto>("/api/cart/merge", {
       method: "POST",
-      body: JSON.stringify({ guestSessionId }),
+      body: JSON.stringify({ sessionId: guestSessionId, guestSessionId }),
     }),
 };
 

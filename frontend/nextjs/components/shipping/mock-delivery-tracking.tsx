@@ -12,7 +12,7 @@ type Coordinate = [number, number];
 
 export interface TrackingResponse {
   orderId: number;
-  status: "CREATED" | "ASSIGNED" | "PICKED_UP" | "SHIPPING" | "DELIVERED" | "FAILED";
+  status: "CREATED" | "ASSIGNED" | "PICKED_UP" | "SHIPPING" | "DELIVERED" | "FAILED" | "CANCELLED";
   phase?: string | null;
   simulationMode?: string;
   serverNow: string;
@@ -42,38 +42,42 @@ export function MockDeliveryTracking({ orderId, active, onTrackingUpdate }: {
   const [serverOffset, setServerOffset] = useState(0);
 
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let mounted = true;
     const controller = new AbortController();
     let pollTimer: number | undefined;
     const load = async () => {
+      let terminal = false;
       try {
         const response = await request<TrackingResponse>(
           `/api/shipping/shipments/${encodeURIComponent(orderId)}/tracking`,
           { signal: controller.signal },
         );
-        if (!active) return;
+        if (!mounted) return;
         setTracking(response);
         onTrackingUpdate?.(response);
         if (Number.isFinite(Date.parse(response.serverNow))) {
           setServerOffset(Date.parse(response.serverNow) - Date.now());
         }
         setError("");
+        terminal = response.status === "DELIVERED"
+          || response.status === "CANCELLED"
+          || (response.status === "FAILED" && response.resolution === "CLOSED_UNDELIVERABLE");
       } catch (caught) {
-        if (!active) return;
+        if (!mounted) return;
         const status = (caught as { status?: number }).status;
         if (status !== 404) setError(t("shipping.tracking.progressUnavailable"));
       } finally {
-        // Start the next request only once this one settles; slow responses cannot rewind tracking.
-        if (active) pollTimer = window.setTimeout(() => void load(), 1500);
+        if (mounted && !terminal) pollTimer = window.setTimeout(() => void load(), 1500);
       }
     };
     void load();
     return () => {
-      active = false;
+      mounted = false;
       controller.abort();
       if (pollTimer !== undefined) window.clearTimeout(pollTimer);
     };
-  }, [orderId, t, onTrackingUpdate]);
+  }, [active, orderId, t, onTrackingUpdate]);
 
   useEffect(() => {
     if (!active) return;

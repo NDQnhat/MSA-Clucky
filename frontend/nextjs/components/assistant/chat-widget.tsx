@@ -151,6 +151,11 @@ function ChatWidgetInner() {
   }, [open, locale]);
 
   useEffect(() => {
+    setMessages([]);
+    setHistoryLoadedFor("");
+  }, [session.user?.userId]);
+
+  useEffect(() => {
     if (!open || !sessionId) return;
     const cacheKey = `${sessionId}:${session.user?.userId ?? "guest"}`;
     if (historyLoadedFor === cacheKey) return;
@@ -162,7 +167,10 @@ function ChatWidgetInner() {
         setHistoryLoadedFor(cacheKey);
       })
       .catch(() => {
-        if (active) setHistoryLoadedFor(cacheKey);
+        if (active) {
+          setMessages([]);
+          setHistoryLoadedFor(cacheKey);
+        }
       });
     return () => { active = false; };
   }, [open, sessionId, session.user?.userId, locale, historyLoadedFor]);

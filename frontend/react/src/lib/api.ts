@@ -316,6 +316,7 @@ export type ShipmentSimulationTracking = {
   version?: number;
   serverNow?: string;
   attemptNumber?: number;
+  maxAttempts?: number;
   assignedAt?: string | null;
   riderArrivalDueAt?: string | null;
   deliveryStartedAt?: string | null;
@@ -805,8 +806,8 @@ export const catalogApi = {
   },
   listCategories: () =>
     api.get<CatalogCategory[]>('/api/catalog/categories').then((r) => r.data),
-  listCombos: (activeOnly?: boolean, signal?: AbortSignal) =>
-    api.get<Combo[]>('/api/catalog/combos', { params: { activeOnly }, signal }).then((r) => r.data),
+  listCombos: (activeOnly?: boolean, signal?: AbortSignal, storeId?: number) =>
+    api.get<Combo[]>('/api/catalog/combos', { params: { activeOnly, ...(storeId ? { storeId } : {}) }, signal }).then((r) => r.data),
   createCombo: (data: Partial<Combo>) =>
     api.post<Combo>('/api/catalog/combos', data).then((r) => r.data),
   updateCombo: (id: number, data: Partial<Combo>) =>
@@ -892,6 +893,9 @@ export interface BackendBankTransaction {
   id: number;
   bankTxId: string;
   bankAccount: string;
+  bank?: string;
+  status?: string;
+  direction?: string;
   amount: number;
   content: string;
   receivedAt: string;
@@ -1055,7 +1059,7 @@ export const paymentsApi = {
   listBankTransactions: async (storeId?: number, date?: string, signal?: AbortSignal) => {
     const start = date ? new Date(`${date}T00:00:00+07:00`) : null;
     const end = start ? new Date(start.getTime() + 86_400_000) : null;
-    type Row = { id: string; transactionId: string; maskedAccount: string;
+    type Row = { id: string; transactionId: string; maskedAccount: string; bank?: string; status?: string; direction?: string;
       amount: number; content: string; receivedAt: string; matchedOrderCode?: string | null };
     const rows: Row[] = [];
     for (let page = 0; ; page++) {
@@ -1065,7 +1069,8 @@ export const paymentsApi = {
       if (page + 1 >= response.data.page.totalPages || response.data.page.content.length === 0) break;
     }
     return rows.map(row => ({ id: Number(row.id), bankTxId: row.transactionId,
-      bankAccount: row.maskedAccount, amount: row.amount, content: row.content,
+      bankAccount: row.maskedAccount, bank: row.bank, status: row.status, direction: row.direction,
+      amount: row.amount, content: row.content,
       receivedAt: row.receivedAt, matchedOrderCode: row.matchedOrderCode }));
   },
   listReceipts: (storeId?: number, signal?: AbortSignal) =>
