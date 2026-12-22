@@ -5,6 +5,7 @@ import com.clucky.shippingservice.service.MockDeliveryEngine.FailRequest;
 import com.clucky.shippingservice.service.MockDeliveryEngine.NoteRequest;
 import com.clucky.shippingservice.service.MockDeliveryEngine.TrackingResponse;
 import jakarta.validation.constraints.Positive;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@ConditionalOnProperty(name = "clucky.shipping.mock.enabled", havingValue = "true")
 @RequestMapping("/api/shipping/shipments/{orderId}")
 public class MockDeliveryController {
     private final MockDeliveryEngine engine;

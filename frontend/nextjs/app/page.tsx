@@ -111,13 +111,12 @@ export default async function Home() {
   const openStoreCount = Array.isArray(stores)
     ? stores.filter((s) => s.status === "OPEN").length
     : 0;
-  const comboCategoryId =
-    categories.find(
-      (c) =>
-        /combo/i.test(c.name) ||
-        /combo/i.test(c.nameI18n?.vi ?? "") ||
-        /combo/i.test(c.nameI18n?.en ?? "")
-    )?.id ?? 3;
+  const comboCategoryId = categories.find(
+    (c) =>
+      /combo/i.test(c.name) ||
+      /combo/i.test(c.nameI18n?.vi ?? "") ||
+      /combo/i.test(c.nameI18n?.en ?? "")
+  )?.id;
 
   return (
     <HomePageContent

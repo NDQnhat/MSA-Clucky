@@ -24,6 +24,7 @@ import { AdminModal } from "../../components/ui/AdminModal";
 import { orderDate, orderLabels, paymentColor, paymentLabels, paymentMethodLabel } from "../Orders/presentation";
 import { buildVietQrUrl } from "../../lib/vietqr";
 import { displayPaymentStatus } from "../../lib/order-fulfillment";
+import { pickLocalized } from "../../lib/bilingual";
 import "../Orders/admin-orders.css";
 
 type Action = "collection" | "reconcile" | "legacy";
@@ -38,6 +39,7 @@ export function FinanceModal({ orderId, receiptId: initialReceiptId, stores = []
   const { t } = useTranslation('payments');
   const [snapshot, setSnapshot] = useState<PaymentSnapshot | null>(null);
   const [counterReceipt, setCounterReceipt] = useState<BackendCounterReceipt | null>(null);
+  const [counterReceiptError, setCounterReceiptError] = useState("");
   const [qrExpanded, setQrExpanded] = useState(false);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
@@ -70,18 +72,25 @@ export function FinanceModal({ orderId, receiptId: initialReceiptId, stores = []
   useEffect(() => {
     if (action) return;
     const controller = new AbortController();
-    setLoading(true); setError("");
+    setLoading(true); setError(""); setCounterReceiptError("");
     void adminFinance.snapshot(orderId, controller.signal).then(async data => {
       if (controller.signal.aborted) return;
       const state = JSON.stringify([data.order.version, data.order.paymentStatus, data.order.merchantPaymentStatus, data.collection?.status, data.collection?.version]);
       if (lastState.current && lastState.current !== state) changed.current();
       lastState.current = state;
       setSnapshot(data);
-      const posReceipt = await paymentsApi
-        .getReceiptByOrderCode(data.order.orderCode, controller.signal)
-        .catch(() => null);
-      if (!controller.signal.aborted) {
-        setCounterReceipt(posReceipt);
+      try {
+        const posReceipt = await paymentsApi.getReceiptByOrderCode(data.order.orderCode, controller.signal);
+        if (!controller.signal.aborted) {
+          setCounterReceipt(posReceipt);
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted) {
+          setCounterReceipt(null);
+          if (!(isAxiosError(failure) && failure.response?.status === 404)) {
+            setCounterReceiptError(t("admin:ui.receiptLoadError", { detail: getErrorMessage(failure) }));
+          }
+        }
       }
     }).catch(failure => { if (!controller.signal.aborted) { setSnapshot(null); setCounterReceipt(null); setError(getErrorMessage(failure)); } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
@@ -322,6 +331,7 @@ export function FinanceModal({ orderId, receiptId: initialReceiptId, stores = []
     <Space direction="vertical" size="middle" style={{ width: "100%" }}>
       {loading && !snapshot && <Spin aria-label={t("admin:ui.synchronizingFinancialData")} />}
       {error && <Alert type="error" showIcon message={error} />}
+      {counterReceiptError && <Alert type="warning" showIcon message={counterReceiptError} />}
       {result && <Alert type="info" showIcon message={result} />}
       {operationError && <Alert type="error" showIcon message={operationError} />}
       {snapshot && <>
@@ -329,7 +339,7 @@ export function FinanceModal({ orderId, receiptId: initialReceiptId, stores = []
         <div className="finance-summary"><div><small>{simulatedAdvance ? t("business:id.total") : t("admin:ui.orderAmountDue")}</small><strong>{money(snapshot.order.amount)}</strong></div>
           <Space wrap><Tag>{orderLabels[snapshot.order.status] ?? snapshot.order.status}</Tag><Tag color={paymentColor(paymentState)}>{paymentLabels[paymentState] ?? paymentState}</Tag></Space></div>
         <Descriptions column={{ xs: 1, sm: 2 }} layout="vertical" size="small" colon={false} items={[
-          { key: "store", label: t("business:stores.store"), children: stores.find(store => store.id === snapshot.order.storeId)?.name ?? t("business:reviews.storeNumber", { value1: snapshot.order.storeId }) },
+          { key: "store", label: t("business:stores.store"), children: (() => { const st = stores.find(store => store.id === snapshot.order.storeId); return st ? pickLocalized(st.nameI18n, st.name, locale) : t("business:reviews.storeNumber", { value1: snapshot.order.storeId }); })() },
           { key: "method", label: t("admin:ui.orderPaymentMethod"), children: paymentMethodLabel(counterReceipt?.method || snapshot.order.paymentMethod) },
           ...(snapshot.order.expiresAt ? [{ key: "expiry", label: t("admin:ui.paymentDeadlineVietnamTime"), children: orderDate(snapshot.order.expiresAt, locale) }] : []),
         ]} />

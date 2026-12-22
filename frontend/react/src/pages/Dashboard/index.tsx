@@ -77,6 +77,7 @@ export type OrderSummary = {
     | 'READY'
     | 'PENDING_PAYMENT'
     | 'CONFIRMED'
+    | 'DELIVERY_FAILED'
     | 'CANCELLED';
   total: number;
   time: string;
@@ -91,6 +92,7 @@ const statusTagStyleMap: Record<string, { color: string; bg: string; border: str
   READY: { color: '#735A00', bg: '#FEF9C3', border: '#FDE047' },
   COMPLETED: { color: '#1E7A46', bg: '#D1FAE5', border: '#A7F3D0' },
   SHIPPING: { color: '#22577A', bg: '#E0F2FE', border: '#BAE6FD' },
+  DELIVERY_FAILED: { color: '#B42318', bg: '#FEE2E2', border: '#FECACA' },
   CANCELLED: { color: '#B42318', bg: '#FEE2E2', border: '#FECACA' },
 };
 
@@ -104,6 +106,7 @@ export function StatusTag({ status }: { status: OrderSummary['status'] | string 
     CONFIRMED: t('business:orderprogress.confirm'),
     READY: t('business:orderprogress.ready'),
     PENDING_PAYMENT: t('business:checkout.awaitingPayment'),
+    DELIVERY_FAILED: t('business:orders.deliveryFailed'),
     CANCELLED: t('business:orders.cancelled'),
   };
   const custom = statusTagStyleMap[status];
@@ -137,7 +140,7 @@ export function OrdersTable({
   compact?: boolean;
   orders?: OrderSummary[];
   loading?: boolean;
-  onViewOrder?: () => void;
+  onViewOrder?: (order: OrderSummary) => void;
 }) {
   const { money, date } = useLocaleTools();
   const { t } = useTranslation();
@@ -190,12 +193,12 @@ export function OrdersTable({
       title: '',
       key: 'actions',
       width: 48,
-      render: () => (
+      render: (_: unknown, row: OrderSummary) => (
         <Button
           type="text"
           icon={<MoreOutlined style={{ color: '#6B6259' }} />}
           aria-label={t('business:catalog.actions')}
-          onClick={onViewOrder}
+          onClick={() => onViewOrder?.(row)}
         />
       ),
     },
@@ -415,6 +418,9 @@ export default function Dashboard({
   const [inventoryAlerts, setInventoryAlerts] = useState<InventoryAlertSummaryResponse | null>(null);
   const [reviewSummary, setReviewSummary] = useState<ReviewModerationSummaryDto | null>(null);
   const [orderError, setOrderError] = useState('');
+  const [itemReportError, setItemReportError] = useState('');
+  const [inventoryError, setInventoryError] = useState('');
+  const [reviewError, setReviewError] = useState('');
   const [stores, setStores] = useState<Store[]>([]);
   const [storeError, setStoreError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -489,6 +495,7 @@ export default function Dashboard({
     }
     loadedScope.current = scope;
     setStoreError('');
+    setItemReportError('');
 
     const reportParams = {
       storeId: effectiveStoreId,
@@ -509,7 +516,16 @@ export default function Dashboard({
           },
           controller.signal
         )
-        .catch(() => null),
+        .catch((failure: unknown) => {
+          if (!controller.signal.aborted) {
+            setItemReportError(
+              t('admin:ui.itemReportLoadError', {
+                detail: getErrorMessage(failure, getBrowserLocale()),
+              })
+            );
+          }
+          return null;
+        }),
       storesApi.list(isAdmin ? false : undefined, controller.signal).catch((failure) => {
         if (!controller.signal.aborted) setStoreError(getErrorMessage(failure, getBrowserLocale()));
         return [] as Store[];
@@ -519,7 +535,7 @@ export default function Dashboard({
         if (controller.signal.aborted) return;
         setDashboard(dashData);
         setRevenueReport(revData);
-        if (itemData) setItemReport(itemData);
+        setItemReport(itemData);
         if (Array.isArray(storeList)) {
           setStores(storeList);
         }
@@ -545,6 +561,7 @@ export default function Dashboard({
     isStaff,
     managerMissingStore,
     reloadNonce,
+    t,
     user.id,
     user.role,
   ]);
@@ -553,7 +570,9 @@ export default function Dashboard({
     setOrderSnapshot(null);
     setOrderError('');
     setInventoryAlerts(null);
+    setInventoryError('');
     setReviewSummary(null);
+    setReviewError('');
     if (isStaff || managerMissingStore) return;
 
     const controller = new AbortController();
@@ -564,8 +583,26 @@ export default function Dashboard({
         }
         return null;
       }),
-      inventoryApi.getAlerts(effectiveStoreId, controller.signal).catch(() => null),
-      reviewsApi.summaryModeration(effectiveStoreId, controller.signal).catch(() => null),
+      inventoryApi.getAlerts(effectiveStoreId, controller.signal).catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setInventoryError(
+            t('admin:ui.inventoryAlertsLoadError', {
+              detail: getErrorMessage(error, getBrowserLocale()),
+            })
+          );
+        }
+        return null;
+      }),
+      reviewsApi.summaryModeration(effectiveStoreId, controller.signal).catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setReviewError(
+            t('admin:ui.reviewSummaryLoadError', {
+              detail: getErrorMessage(error, getBrowserLocale()),
+            })
+          );
+        }
+        return null;
+      }),
     ]).then(([ordersRes, alertsRes, reviewRes]) => {
       if (controller.signal.aborted) return;
       if (ordersRes) setOrderSnapshot(ordersRes);
@@ -574,7 +611,7 @@ export default function Dashboard({
     });
 
     return () => controller.abort();
-  }, [effectiveStoreId, isStaff, managerMissingStore, reloadNonce, user.id, user.role]);
+  }, [effectiveStoreId, isStaff, managerMissingStore, reloadNonce, t, user.id, user.role]);
 
   const storeMap = useMemo(() => {
     const map = new Map<number, Store>();
@@ -807,6 +844,9 @@ export default function Dashboard({
 
       {orderError && <Alert type="error" showIcon message={orderError} style={{ marginBottom: 16 }} />}
       {storeError && <Alert type="warning" showIcon message={t('admin:ui.unableToLoadTheBranchList')} description={storeError} style={{ marginBottom: 16 }} />}
+      {itemReportError && <Alert type="warning" showIcon message={itemReportError} style={{ marginBottom: 16 }} />}
+      {inventoryError && <Alert type="warning" showIcon message={inventoryError} style={{ marginBottom: 16 }} />}
+      {reviewError && <Alert type="warning" showIcon message={reviewError} style={{ marginBottom: 16 }} />}
 
       {dashboard && !dashboard.projectionActive && (
         <Alert
@@ -1251,7 +1291,17 @@ export default function Dashboard({
           compact
           orders={recentOrdersData}
           loading={!orderSnapshot && !orderError}
-          onViewOrder={() => go('orders')}
+          onViewOrder={(order) => {
+            if (onNavigate) {
+              onNavigate('orders');
+              return;
+            }
+            const cleanCode = order.code.replace(/^#/, '');
+            const query = isAdmin
+              ? `?orderCode=${encodeURIComponent(cleanCode)}`
+              : `?orderId=${encodeURIComponent(order.key)}`;
+            navigate(`/admin/orders${query}`);
+          }}
         />
       </Card>
 

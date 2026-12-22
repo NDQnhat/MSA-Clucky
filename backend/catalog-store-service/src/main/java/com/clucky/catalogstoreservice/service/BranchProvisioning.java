@@ -7,6 +7,8 @@ import com.clucky.catalogstoreservice.exception.ApiException;
 import com.clucky.catalogstoreservice.exception.ErrorCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.discovery.DiscoveryClient;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -38,15 +40,24 @@ public class BranchProvisioning {
     private final CatalogCacheService cache;
     private final DiscoveryClient discovery;
     private final ObjectMapper mapper;
-    private final JwtSettings settings;
+    private final String hmacSecret;
     private final TransactionTemplate transactions;
     private final RestClient client;
     private final CatalogEvents events;
 
     public BranchProvisioning(JdbcTemplate jdbc, StoreService stores, CatalogCacheService cache, DiscoveryClient discovery,
             ObjectMapper mapper, JwtSettings settings, TransactionTemplate transactions, CatalogEvents events) {
+        this(jdbc, stores, cache, discovery, mapper, settings, transactions, events, "");
+    }
+
+    @Autowired
+    public BranchProvisioning(JdbcTemplate jdbc, StoreService stores, CatalogCacheService cache, DiscoveryClient discovery,
+            ObjectMapper mapper, JwtSettings settings, TransactionTemplate transactions, CatalogEvents events,
+            @Value("${clucky.security.internal-hmac-secret:}") String internalHmacSecret) {
         this.jdbc = jdbc; this.stores = stores; this.cache = cache; this.discovery = discovery;
-        this.mapper = mapper; this.settings = settings; this.transactions = transactions;
+        this.mapper = mapper; this.transactions = transactions;
+        this.hmacSecret = (internalHmacSecret != null && !internalHmacSecret.isBlank())
+                ? internalHmacSecret : settings.secret();
         this.events = events;
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(3000); factory.setReadTimeout(5000);
@@ -56,7 +67,7 @@ public class BranchProvisioning {
     private String sign(String value) {
         try {
             var mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(settings.secret().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            mac.init(new SecretKeySpec(hmacSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
             return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception failure) { throw new ApiException(ErrorCode.INTERNAL_ERROR); }
     }

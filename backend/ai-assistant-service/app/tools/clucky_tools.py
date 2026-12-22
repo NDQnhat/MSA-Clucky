@@ -20,6 +20,21 @@ def _norm(text: Optional[str]) -> str:
     return stripped.lower().strip()
 
 
+def _safe_str(value: Any, max_len: int = 300) -> Optional[str]:
+    if value is None:
+        return None
+    return sanitize_untrusted_text(str(value), max_len=max_len)
+
+
+def _safe_image_url(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if cleaned.startswith(("https://", "http://", "/")):
+        return sanitize_untrusted_text(cleaned, max_len=512)
+    return None
+
+
 def _to_product_card(
     item: dict[str, Any],
     item_type: str = "PRODUCT",
@@ -31,19 +46,19 @@ def _to_product_card(
         slug = f"combo-{item_id}"
         price = int(float(item.get("comboPrice") or item.get("price") or item.get("basePrice") or 0))
     else:
-        slug = str(item.get("slug") or item_id)
+        slug = sanitize_untrusted_text(str(item.get("slug") or item_id), max_len=128)
         price = int(float(item.get("price") or item.get("basePrice") or 0))
     return ProductCardDto(
         id=item_id,
         itemType="COMBO" if item_type == "COMBO" else "PRODUCT",
         slug=slug,
-        name=str(item.get("name") or f"#{item_id}"),
+        name=sanitize_untrusted_text(str(item.get("name") or f"#{item_id}"), max_len=200),
         price=price,
-        imageUrl=item.get("imageUrl") or item.get("image"),
+        imageUrl=_safe_image_url(item.get("imageUrl") or item.get("image")),
         isSoldOut=bool(item.get("isSoldOut", False)) or (item.get("isAvailable") is False),
         kcal=item.get("kcal"),
         spicyLevel=item.get("spicyLevel"),
-        tags=list(item.get("tags") or []),
+        tags=[sanitize_untrusted_text(str(t), max_len=64) for t in (item.get("tags") or []) if t is not None],
         rating=item.get("rating"),
         reviewCount=item.get("reviewCount"),
         quantitySold=quantity_sold,
@@ -106,7 +121,7 @@ async def get_store_best_sellers(
             items.append({
                 "itemType": item_type,
                 "id": ref_id,
-                "name": row.get("itemName"),
+                "name": sanitize_untrusted_text(str(row.get("itemName") or ""), max_len=200),
                 "quantitySold": qty,
             })
 
@@ -195,7 +210,10 @@ async def query_menu_items(
             "itemType": card.itemType,
             "slug": card.slug,
             "name": card.name,
-            "categoryName": item.get("categoryName") or ("Combo" if item_type == "COMBO" else ""),
+            "categoryName": sanitize_untrusted_text(
+                str(item.get("categoryName") or ("Combo" if item_type == "COMBO" else "")),
+                max_len=120,
+            ),
             "description": sanitize_untrusted_text(str(item.get("description") or ""), max_len=200),
             "price": card.price,
             "isSoldOut": card.isSoldOut,
@@ -242,7 +260,7 @@ async def get_product_highlights_and_reviews(
         safe_reviews.append({
             "rating": rv.get("rating"),
             "comment": sanitize_untrusted_text(str(rv.get("comment") or ""), max_len=240),
-            "createdAt": rv.get("createdAt"),
+            "createdAt": _safe_str(rv.get("createdAt"), max_len=64),
         })
 
     return {
@@ -278,15 +296,15 @@ async def get_active_promotions(
             continue
         public_list.append({
             "id": v.get("id"),
-            "code": code,
-            "campaignKind": v.get("campaignKind"),
+            "code": _safe_str(code, max_len=64),
+            "campaignKind": _safe_str(v.get("campaignKind"), max_len=64),
             "title": sanitize_untrusted_text(str(v.get("title") or ""), max_len=160),
             "description": sanitize_untrusted_text(str(v.get("description") or ""), max_len=240),
-            "discountType": v.get("discountType"),
+            "discountType": _safe_str(v.get("discountType"), max_len=64),
             "discountValue": v.get("discountValue"),
             "minOrderAmount": v.get("minOrderAmount"),
             "maxDiscountAmount": v.get("maxDiscountAmount"),
-            "endAt": v.get("endAt"),
+            "endAt": _safe_str(v.get("endAt"), max_len=64),
         })
 
     return {"storeId": store_id, "promotions": public_list[:10]}, []
@@ -329,10 +347,10 @@ async def find_stores(
             "address": sanitize_untrusted_text(str(s.get("address") or "")),
             "district": sanitize_untrusted_text(str(s.get("district") or "")),
             "city": sanitize_untrusted_text(str(s.get("city") or "")),
-            "phone": sanitize_untrusted_text(str(s.get("phone") or "")),
-            "openTime": s.get("openTime"),
-            "closeTime": s.get("closeTime"),
-            "status": s.get("status"),
+            "phone": sanitize_untrusted_text(str(s.get("phone") or ""), max_len=64),
+            "openTime": _safe_str(s.get("openTime"), max_len=32),
+            "closeTime": _safe_str(s.get("closeTime"), max_len=32),
+            "status": _safe_str(s.get("status"), max_len=32),
             "isOpenNow": s.get("isOpenNow"),
             "deliveryRadiusKm": s.get("deliveryRadiusKm"),
             "deliveryArea": sanitize_untrusted_text(str(s.get("deliveryArea") or "")),
@@ -381,14 +399,14 @@ async def get_my_recent_orders(
             for it in (o.get("items") or [])
         ]
         orders_summary.append({
-            "orderCode": sanitize_untrusted_text(str(o.get("orderCode") or "")),
+            "orderCode": sanitize_untrusted_text(str(o.get("orderCode") or ""), max_len=64),
             "storeId": o.get("storeId"),
-            "type": o.get("type"),
-            "status": o.get("status"),
-            "paymentMethod": o.get("paymentMethod"),
-            "paymentStatus": o.get("paymentStatus"),
+            "type": _safe_str(o.get("type"), max_len=32),
+            "status": _safe_str(o.get("status"), max_len=32),
+            "paymentMethod": _safe_str(o.get("paymentMethod"), max_len=32),
+            "paymentStatus": _safe_str(o.get("paymentStatus"), max_len=32),
             "totalAmount": o.get("totalAmount"),
-            "createdAt": o.get("createdAt"),
+            "createdAt": _safe_str(o.get("createdAt"), max_len=64),
             "items": items,
         })
 

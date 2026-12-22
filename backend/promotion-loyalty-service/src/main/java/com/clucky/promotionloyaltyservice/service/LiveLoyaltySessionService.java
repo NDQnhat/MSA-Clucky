@@ -102,13 +102,18 @@ public class LiveLoyaltySessionService {
     private String activeKey(long customerId) { return "loyalty:active:" + customerId; }
     private String sessionKey(String id) { return "loyalty:session:" + id; }
     private String credentialKey(String prefix, String value) { return "loyalty:" + prefix + ":" + hash(value); }
+    private static final RedisScript<Long> RATE_LIMIT_SCRIPT = script("""
+            local c = redis.call('INCR', KEYS[1])
+            if c == 1 or redis.call('TTL', KEYS[1]) == -1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+            return c
+            """);
+
     public void limitStaffAttempts(String operation, long staffId, long storeId) {
         if (!java.util.Set.of("scan","lookup").contains(operation) || staffId <= 0 || storeId <= 0)
             throw new BadRequestException("Invalid operator");
         long minute = Instant.now().getEpochSecond() / 60;
         String key = "loyalty:throttle:" + operation + ":" + staffId + ":" + storeId + ":" + minute;
-        Long count = redis.opsForValue().increment(key);
-        if (Long.valueOf(1).equals(count)) redis.expire(key, Duration.ofSeconds(90));
+        Long count = redis.execute(RATE_LIMIT_SCRIPT, List.of(key), "90");
         if (count == null || count > 30) throw new ApiException(ErrorCode.TOO_MANY_REQUESTS);
     }
     public String subject(String kind, Long customerId, String phoneKey, String sessionId, Integer generation, Duration ttl) {

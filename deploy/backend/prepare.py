@@ -18,6 +18,15 @@ def validate_environment(raw):
         raise BackendEnvironmentError("BACKEND_ENV_JSON must contain valid JSON") from None
     allowed = {
         "POSTGRES_USER", "POSTGRES_PASSWORD", "DB_NAME", "JWT_SECRET", "JWT_ISSUER", "JWT_AUDIENCE",
+        "REDIS_PASSWORD",
+        "CLUCKY_VOUCHER_HMAC_KEY", "CLUCKY_VOUCHER_ENC_KEY",
+        "INTERNAL_HMAC_SECRET", "INTERNAL_HMAC_SECRET_PREVIOUS",
+        "OTP_HMAC_SECRET", "OTP_HMAC_SECRET_PREVIOUS",
+        "LOYALTY_CONTACT_HMAC_KEY", "LOYALTY_CONTACT_HMAC_KEY_PREVIOUS",
+        "EMAIL_ENC_KEY", "EMAIL_ENC_KEY_PREVIOUS",
+        "TRUSTED_PROXY_CIDRS",
+        "CONFIG_SERVER_USERNAME", "CONFIG_SERVER_PASSWORD",
+        "EUREKA_USERNAME", "EUREKA_PASSWORD",
         "FRONTEND_CUSTOMER_URL", "FRONTEND_ADMIN_URL", "AUTH_COOKIE_SECURE",
         "SEPAY_API_KEY", "SEPAY_POS_ENABLED", "CLOUDINARY_ENABLED", "CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY",
         "CLOUDINARY_API_SECRET", "MAIL_SENDER_ENABLED", "MAIL_SENDER_USERNAME", "MAIL_SENDER_APP_PASSWORD",
@@ -38,12 +47,26 @@ def validate_environment(raw):
     for key, value in values.items():
         if not isinstance(value, str) or "'" in value or any(ord(char) < 32 for char in value):
             raise BackendEnvironmentError(f"{key} must be a string without control characters or single quotes")
-    for key, minimum in (("JWT_SECRET", 32), ("POSTGRES_PASSWORD", 16)):
+    placeholder_markers = ("change-me", "replace-", "example", "placeholder", "clucky-dev-secret")
+    for key, minimum in (("JWT_SECRET", 32), ("POSTGRES_PASSWORD", 16), ("REDIS_PASSWORD", 16)):
         value = values.get(key, "")
         if len(value.encode()) < minimum:
             raise BackendEnvironmentError(f"{key} is required and must contain at least {minimum} UTF-8 bytes")
-        if any(marker in value.lower() for marker in ("change-me", "replace-", "example", "placeholder", "clucky-dev-secret")):
+        if any(marker in value.lower() for marker in placeholder_markers):
             raise BackendEnvironmentError(f"{key} must not contain placeholder text")
+    for key in (
+        "CLUCKY_VOUCHER_HMAC_KEY", "CLUCKY_VOUCHER_ENC_KEY",
+        "INTERNAL_HMAC_SECRET", "INTERNAL_HMAC_SECRET_PREVIOUS",
+        "OTP_HMAC_SECRET", "OTP_HMAC_SECRET_PREVIOUS",
+        "LOYALTY_CONTACT_HMAC_KEY", "LOYALTY_CONTACT_HMAC_KEY_PREVIOUS",
+        "EMAIL_ENC_KEY", "EMAIL_ENC_KEY_PREVIOUS",
+    ):
+        value = values.get(key, "")
+        if value:
+            if len(value.encode()) < 32:
+                raise BackendEnvironmentError(f"{key} must contain at least 32 UTF-8 bytes when set")
+            if any(marker in value.lower() for marker in placeholder_markers):
+                raise BackendEnvironmentError(f"{key} must not contain placeholder text")
     for key, port in (("FRONTEND_CUSTOMER_URL", ""), ("FRONTEND_ADMIN_URL", ":8081")):
         if not values.get(key):
             host = os.environ.get("VPS_HOST", "")
@@ -65,7 +88,7 @@ def validate_environment(raw):
         values.setdefault(key, default)
         if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", values[key]):
             raise BackendEnvironmentError(f"{key} must match [a-z_][a-z0-9_]{{0,62}}")
-    values.setdefault("SHIPPING_MOCK_ENABLED", "true")
+    values.setdefault("SHIPPING_MOCK_ENABLED", "false")
     for flag, required in (("CLOUDINARY_ENABLED", ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET")),
                            ("MAIL_SENDER_ENABLED", ("MAIL_SENDER_USERNAME", "MAIL_SENDER_APP_PASSWORD"))):
         if values.get(flag, "false") not in ("true", "false"):

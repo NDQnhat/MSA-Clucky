@@ -17,6 +17,7 @@ import type { PaymentMethod, StaffOrder } from "../../../mocks/mockStaffOrders";
 import styles from "./counter-payment.module.css";
 import { getErrorMessage, ordersApi, paymentsApi, type BackendOrder, type CounterSepaySession } from "../../../lib/api";
 import { buildVietQrUrl } from "../../../lib/vietqr";
+import { canReopenCounterSepay, initialSplitCash, roundCashTotal } from "../../../lib/counter-payment-utils";
 import { CodEvidencePanel } from "../../Orders/components/CodEvidencePanel";
 
 interface CounterPaymentModalProps {
@@ -60,6 +61,7 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
 
   // Tab 3: SPLIT state
   const [splitCash, setSplitCash] = useState<number>(0);
+  const [clock, setClock] = useState<number>(() => Date.now());
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isChangingMethod, setIsChangingMethod] = useState(false);
   const changeMethodRequestRef = useRef(0);
@@ -91,6 +93,13 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
   const orderPaymentMethod = order?.paymentMethod;
   const isWebCod = order?.orderSource === "WEB" && order.paymentMethod === "COD";
   const isWebBank = order?.orderSource === "WEB" && order.paymentMethod === "BANK_TRANSFER";
+
+  useEffect(() => {
+    if (!open || sepaySession?.status !== "PENDING") return;
+    setClock(Date.now());
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [open, sepaySession?.status, sepaySession?.expiresAt]);
 
   useEffect(() => {
     setSepaySession(null); setBankError(""); setCreateError(""); setQrFailed(false);
@@ -173,17 +182,18 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
   useEffect(() => {
     if (open && orderId) {
       const total = orderTotal || 0;
-      const roundedCash = Math.round(total / 1000) * 1000;
+      const roundedCash = roundCashTotal(total);
       setActiveTab(orderPaymentMethod === "SPLIT" ? "SPLIT" : orderPaymentMethod === "BANK_TRANSFER" ? "BANK_TRANSFER" : "CASH");
       setCashTendered(roundedCash);
-      setSplitCash(Math.floor(total / 2));
+      setSplitCash(initialSplitCash(total));
+      setClock(Date.now());
     }
   }, [open, orderId, orderTotal, orderPaymentMethod]);
 
   const totalDue = order?.total || 0;
-  const roundedCashDue = Math.round(totalDue / 1000) * 1000;
+  const roundedCashDue = roundCashTotal(totalDue);
 
-  // CASH calculations (aligned with backend HALF_UP 1,000 VND rounding)
+  // CASH calculations (aligned with backend HALF_UP 1,000 VND rounding; < 500 stays unrounded)
   const cashChange = Math.max(0, cashTendered - roundedCashDue);
   const isCashSufficient = cashTendered >= roundedCashDue;
 
@@ -200,7 +210,13 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
     && (activeTab === 'SPLIT' ? sessionBankAmount === splitBank : sessionBankAmount === totalDue);
   const canTransfer = transferSessionMatches && sepaySession?.status === 'PENDING'
     && sepaySession.canTransfer && Number.isSafeInteger(bankAmountDue) && bankAmountDue > 0
-    && Boolean(sepaySession.expiresAt && Date.parse(sepaySession.expiresAt) > Date.now());
+    && Boolean(sepaySession.expiresAt && Date.parse(sepaySession.expiresAt) > clock);
+  const canReopen = canReopenCounterSepay({
+    orderSource: order?.orderSource,
+    paymentStatus: order?.paymentStatus,
+    session: sepaySession,
+    nowMs: clock,
+  });
   const transferQr = useMemo(() => canTransfer && !createError
     ? buildVietQrUrl(bankInfo, bankAmountDue, reference) : null,
     [canTransfer, createError, bankInfo, bankAmountDue, reference]);
@@ -208,14 +224,15 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
   async function createSePay(cashOverride?: number, forceReopen = false) {
     if (!order || isWebBank || order.orderSource !== 'COUNTER'
         || bankCreating || totalDue <= 0 || !Number.isSafeInteger(totalDue)) return;
-    const method = cashOverride === undefined ? activeTab : 'BANK_TRANSFER';
+    const method = cashOverride === 0 ? 'BANK_TRANSFER' : activeTab;
     const cashAmount = cashOverride ?? (activeTab === 'SPLIT' ? splitCash : 0);
+    const bankAmount = totalDue - cashAmount;
     if (forceReopen) {
       knownSessionRef.current = null;
       transferAttemptRef.current = { orderId: order.id, cashAmount, key: crypto.randomUUID() };
     }
     if (!['BANK_TRANSFER', 'SPLIT'].includes(method) || knownSessionRef.current
-        || (method === 'SPLIT' && (!Number.isSafeInteger(cashAmount) || cashAmount <= 0 || splitBank <= 0))) return;
+        || (method === 'SPLIT' && (!Number.isSafeInteger(cashAmount) || cashAmount <= 0 || bankAmount <= 0))) return;
     const previous = transferAttemptRef.current;
     if (!previous || previous.orderId !== order.id || previous.cashAmount !== cashAmount) {
       transferAttemptRef.current = { orderId: order.id, cashAmount, key: crypto.randomUUID() };
@@ -235,6 +252,7 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
       }
       knownSessionRef.current = session;
       setSepaySession(session);
+      setClock(Date.now());
       setBankError('');
       setQrFailed(false);
     } catch (error) {
@@ -272,7 +290,7 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
     }
 
     return list;
-  }, [totalDue, order]);
+  }, [order, roundedCashDue, t]);
 
   if (!open || !order) return null;
 
@@ -474,7 +492,7 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
                     <span>{t("business:counterPayment.insufficientCashLabel")}</span>
                   </div>
                   <strong style={{ fontSize: 18 }}>
-                    {t("business:counterPayment.shortAmount", { amount: formatVnd(totalDue - cashTendered) })}
+                    {t("business:counterPayment.shortAmount", { amount: formatVnd(Math.max(0, roundedCashDue - cashTendered)) })}
                   </strong>
                 </div>
               )}
@@ -569,20 +587,15 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
                     received: formatVnd(Number(sepaySession.receivedAmount)), missing: formatVnd(bankAmountDue),
                   })}` : ''}
               </p>
-              {order.orderSource === 'COUNTER'
-                && order.paymentStatus === 'PENDING'
-                && sepaySession
-                && Number(sepaySession.receivedAmount) === 0
-                && (sepaySession.status === 'EXPIRED'
-                  || (sepaySession.status === 'PENDING' && Boolean(sepaySession.expiresAt && Date.parse(sepaySession.expiresAt) <= Date.now()))) && (
-                  <button
-                    type="button"
-                    className={styles.confirmButton}
-                    disabled={bankCreating}
-                    onClick={() => void createSePay(0, true)}
-                  >
-                    {t(bankCreating ? 'business:counterPayment.sepayBusy' : 'business:counterPayment.sepayLockCreate')}
-                  </button>
+              {canReopen && (
+                <button
+                  type="button"
+                  className={styles.confirmButton}
+                  disabled={bankCreating}
+                  onClick={() => void createSePay(0, true)}
+                >
+                  {t(bankCreating ? 'business:counterPayment.sepayBusy' : 'business:counterPayment.sepayLockCreate')}
+                </button>
               )}
             </div>
           )}
@@ -652,6 +665,16 @@ export const CounterPaymentModal: React.FC<CounterPaymentModalProps> = ({
               <p role="status" className={styles.manualSection}>
                 {t('business:counterPayment.sepayNoManualSplit')}
               </p>
+              {canReopen && (
+                <button
+                  type="button"
+                  className={styles.confirmButton}
+                  disabled={bankCreating || !Number.isSafeInteger(splitCash) || splitCash <= 0 || splitBank <= 0}
+                  onClick={() => void createSePay(splitCash, true)}
+                >
+                  {t(bankCreating ? 'business:counterPayment.sepayBusy' : 'business:counterPayment.sepayLockCreate')}
+                </button>
+              )}
             </div>
           )}
         </div>

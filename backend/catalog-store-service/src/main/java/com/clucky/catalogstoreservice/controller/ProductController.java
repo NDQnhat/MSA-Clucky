@@ -42,7 +42,7 @@ public class ProductController {
 
         if (page != null || size != null) {
             int pageNum = page != null ? Math.max(0, page) : 0;
-            int pageSize = size != null ? Math.max(1, size) : 20;
+            int pageSize = size != null ? Math.min(Math.max(1, size), 100) : 20;
             PageResponse<ProductDto.Response> pageResponse = productService.getProductsPaged(
                     storeId, categoryId, keyword, spicyLevel, tag, activeOnly, PageRequest.of(pageNum, pageSize), resolvedLang);
             return ResponseEntity.ok()

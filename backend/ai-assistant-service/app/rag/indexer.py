@@ -73,6 +73,46 @@ def _vector_literal(vec: Optional[list[float]]) -> Optional[str]:
     return "[" + ",".join(f"{float(v):.6f}" for v in vec) + "]"
 
 
+_REINDEX_LOCK = asyncio.Lock()
+
+
+def _compute_content_digest(
+    title: str,
+    body: str,
+    metadata: dict[str, Any],
+    embedding_model: str,
+    embedding_dim: int,
+) -> str:
+    payload = json.dumps(
+        {
+            "title": title,
+            "body": body,
+            "metadata": metadata,
+            "embedding_model": embedding_model,
+            "embedding_dim": embedding_dim,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _document_has_vectors_sync(source_type: str, source_id: str, lang: str) -> bool:
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COUNT(c.embedding) AS vec_cnt
+                FROM ai_service.knowledge_documents d
+                LEFT JOIN ai_service.knowledge_chunks c ON c.document_id = d.id
+                WHERE d.source_type = %s AND d.source_id = %s AND d.lang = %s
+                """,
+                (source_type, source_id, lang),
+            )
+            row = cur.fetchone()
+            return bool(row and int(row.get("vec_cnt") or 0) > 0)
+
+
 def _upsert_document_sync(
     source_type: str,
     source_id: str,
@@ -82,6 +122,9 @@ def _upsert_document_sync(
     metadata: dict[str, Any],
     chunks_with_vecs: list[tuple[str, Optional[list[float]]]],
 ) -> tuple[bool, int]:
+    new_vec_cnt = sum(1 for _, v in chunks_with_vecs if v is not None)
+    all_embedded = new_vec_cnt == len(chunks_with_vecs)
+
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -93,14 +136,20 @@ def _upsert_document_sync(
                 (source_type, source_id, lang),
             )
             existing = cur.fetchone()
-            if existing and existing["content_hash"] == content_hash:
+            if existing:
                 cur.execute(
                     "SELECT COUNT(*) AS cnt, COUNT(embedding) AS vec_cnt FROM ai_service.knowledge_chunks WHERE document_id = %s",
                     (existing["id"],),
                 )
                 counts = cur.fetchone()
-                has_vecs_needed = any(v is not None for _, v in chunks_with_vecs)
-                if counts and counts["cnt"] > 0 and (not has_vecs_needed or counts["vec_cnt"] >= counts["cnt"]):
+                existing_cnt = int(counts["cnt"]) if counts else 0
+                existing_vec_cnt = int(counts["vec_cnt"]) if counts else 0
+                if existing_vec_cnt > 0 and not all_embedded:
+                    # Do not wipe existing vectors to NULL on partial/transient embedding failure.
+                    return False, 0
+                if existing["content_hash"] == content_hash and existing_cnt > 0 and (
+                    new_vec_cnt == 0 or existing_vec_cnt >= existing_cnt
+                ):
                     return False, 0
 
             cur.execute(
@@ -175,18 +224,33 @@ def _document_unchanged_sync(
             return True
 
 
-def _prune_stale_menu_docs_sync(active_keys: set[tuple[str, str, str]]) -> int:
-    if not active_keys:
+def _prune_stale_docs_sync(
+    source_types: tuple[str, ...],
+    active_keys: set[tuple[str, str, str]],
+    source_id_filter: Optional[str] = None,
+) -> int:
+    if not source_types:
         return 0
     with _connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id, source_type, source_id, lang
-                FROM ai_service.knowledge_documents
-                WHERE source_type IN ('MENU_PRODUCT', 'MENU_COMBO')
-                """
-            )
+            if source_id_filter is not None:
+                cur.execute(
+                    """
+                    SELECT id, source_type, source_id, lang
+                    FROM ai_service.knowledge_documents
+                    WHERE source_type = ANY(%s) AND source_id = %s
+                    """,
+                    (list(source_types), source_id_filter),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, source_type, source_id, lang
+                    FROM ai_service.knowledge_documents
+                    WHERE source_type = ANY(%s)
+                    """,
+                    (list(source_types),),
+                )
             rows = cur.fetchall()
             stale_ids = [
                 r["id"] for r in rows
@@ -201,6 +265,10 @@ def _prune_stale_menu_docs_sync(active_keys: set[tuple[str, str, str]]) -> int:
     return len(stale_ids)
 
 
+def _prune_stale_menu_docs_sync(active_keys: set[tuple[str, str, str]]) -> int:
+    return _prune_stale_docs_sync(("MENU_PRODUCT", "MENU_COMBO"), active_keys)
+
+
 async def _index_single_document(
     source_type: str,
     source_id: str,
@@ -209,20 +277,25 @@ async def _index_single_document(
     body: str,
     metadata: dict[str, Any],
     force: bool = False,
-) -> tuple[bool, int, int]:
-    digest = hashlib.sha256(f"{title}\n{body}\n{json.dumps(metadata, sort_keys=True)}".encode("utf-8")).hexdigest()
-    require_embeddings = get_settings().llm_configured
+) -> tuple[bool, int, int, Optional[str]]:
+    settings = get_settings()
+    digest = _compute_content_digest(
+        title=title,
+        body=body,
+        metadata=metadata,
+        embedding_model=settings.embedding_model,
+        embedding_dim=settings.embedding_dim,
+    )
+    require_embeddings = settings.llm_configured
     if not force:
         unchanged = await asyncio.to_thread(
             _document_unchanged_sync, source_type, source_id, lang, digest, require_embeddings
         )
         if unchanged:
-            return False, 0, 0
-    else:
-        digest = hashlib.sha256((digest + ":force").encode("utf-8")).hexdigest()[:64]
+            return False, 0, 0, None
     chunks = chunk_text(body)
     if not chunks:
-        return False, 0, 0
+        return False, 0, 0, None
 
     chunks_with_vecs: list[tuple[str, Optional[list[float]]]] = []
     embedded_count = 0
@@ -232,10 +305,25 @@ async def _index_single_document(
             embedded_count += 1
         chunks_with_vecs.append((c, vec))
 
+    if require_embeddings and embedded_count < len(chunks):
+        has_existing_vecs = await asyncio.to_thread(
+            _document_has_vectors_sync, source_type, source_id, lang
+        )
+        if has_existing_vecs:
+            logger.warning(
+                "Keeping existing vectors for %s:%s (%s): incomplete embeddings (%d/%d).",
+                source_type,
+                source_id,
+                lang,
+                embedded_count,
+                len(chunks),
+            )
+            return False, 0, 0, f"embedding_incomplete:{source_type}:{source_id}:{lang}"
+
     updated, inserted_chunks = await asyncio.to_thread(
         _upsert_document_sync, source_type, source_id, lang, title, digest, metadata, chunks_with_vecs
     )
-    return updated, inserted_chunks, embedded_count if updated else 0
+    return updated, inserted_chunks, embedded_count if updated else 0, None
 
 
 async def _collect_knowledge_base_docs() -> list[dict[str, Any]]:

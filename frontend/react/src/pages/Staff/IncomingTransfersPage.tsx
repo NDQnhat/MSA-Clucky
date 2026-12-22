@@ -53,13 +53,18 @@ export function fromBackendBankTxToItem(
   storeId?: string,
   storeName?: string,
 ): BankTransactionItem {
-  const mappedStatus = b.status === "MATCHED"
-    ? "RECONCILED"
-    : b.status === "LATE_RECEIPT" || b.status === "IGNORED"
-      ? "UNASSIGNED"
-      : b.matchedOrderCode
-        ? "RECONCILED"
-        : "UNASSIGNED";
+  const mappedStatus: BankTransactionItem["status"] =
+    b.status === "MATCHED"
+      ? "RECONCILED"
+      : b.status === "LATE_RECEIPT"
+        ? "LATE_RECEIPT"
+        : b.status === "IGNORED"
+          ? "IGNORED"
+          : b.status === "PENDING_RECONCILIATION"
+            ? "PENDING_RECONCILIATION"
+            : b.matchedOrderCode
+              ? "RECONCILED"
+              : "UNASSIGNED";
   return {
     id: String(b.id),
     bankTxId: b.bankTxId,
@@ -71,7 +76,7 @@ export function fromBackendBankTxToItem(
     referenceCode: b.bankTxId,
     status: mappedStatus,
     orderCode: b.matchedOrderCode || undefined,
-    storeId: storeId || "1",
+    storeId: storeId || "",
     storeName: storeName || "Clucky",
   };
 }
@@ -79,36 +84,43 @@ export function fromBackendBankTxToItem(
 export const IncomingTransfersPage: React.FC = () => {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage || i18n.language || "vi";
+  const timeLocale = lang.startsWith("en") ? "en-US" : "vi-VN";
   const { user, isAdmin } = useAuth();
   const { stores, currentStore } = useOrders();
   const navigate = useNavigate();
 
   // Admin can inspect any branch; Store Manager is locked to their own store
-  const [selectedStoreId, setSelectedStoreId] = useState<number>(() =>
-    user?.storeId ? Number(user.storeId) : currentStore?.id || 1
-  );
+  const [selectedStoreId, setSelectedStoreId] = useState<number | null>(() => {
+    if (user?.storeId && Number(user.storeId) > 0) return Number(user.storeId);
+    if (currentStore?.id && Number(currentStore.id) > 0) return Number(currentStore.id);
+    return null;
+  });
 
   useEffect(() => {
-    if (!isAdmin && user?.storeId) {
-      setSelectedStoreId(Number(user.storeId));
-    } else if (isAdmin && stores.length > 0 && !stores.some((s) => Number(s.id) === Number(selectedStoreId))) {
+    if (!isAdmin) {
+      setSelectedStoreId(user?.storeId && Number(user.storeId) > 0 ? Number(user.storeId) : null);
+    } else if (stores.length > 0 && (selectedStoreId == null || !stores.some((s) => Number(s.id) === Number(selectedStoreId)))) {
       setSelectedStoreId(Number(stores[0].id));
     }
   }, [isAdmin, user?.storeId, stores, selectedStoreId]);
 
   const activeStore = useMemo(
-    () =>
-      stores.find((s) => Number(s.id) === Number(selectedStoreId)) ||
-      currentStore ||
-      stores[0] ||
-      null,
+    () => {
+      if (selectedStoreId == null) return null;
+      return (
+        stores.find((s) => Number(s.id) === Number(selectedStoreId)) ||
+        (currentStore && Number(currentStore.id) === Number(selectedStoreId) ? currentStore : null)
+      );
+    },
     [stores, selectedStoreId, currentStore]
   );
 
   const activeStoreName =
     pickLocalized(activeStore?.nameI18n, activeStore?.name, lang) ||
     user?.storeName ||
-    t("business:stafforderspage.branchFallback", { id: selectedStoreId });
+    (selectedStoreId != null
+      ? t("business:stafforderspage.branchFallback", { id: selectedStoreId })
+      : t("admin:ui.selectStoreFirst"));
   const activeStoreAddress = activeStore?.address;
 
   // Transactions & Receipts state
@@ -116,9 +128,10 @@ export const IncomingTransfersPage: React.FC = () => {
   const [receipts, setReceipts] = useState<BackendCounterReceipt[]>([]);
   const [shiftSummary, setShiftSummary] = useState<ShiftSummaryData | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [fetchError, setFetchError] = useState<boolean>(false);
+  const [fetchError, setFetchError] = useState<string>("");
   const [selectedDate, setSelectedDate] = useState(businessDate);
   const loadRevisionRef = useRef(0);
+  const voidLockRef = useRef(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setSelectedDate(current => current === businessDate(new Date(Date.now() - 60_000)) ? businessDate() : current), 60_000);
@@ -131,18 +144,31 @@ export const IncomingTransfersPage: React.FC = () => {
   // Load dữ liệu sổ quỹ và giao dịch ngân hàng từ payment-service
   const loadPaymentData = useCallback(async () => {
     const revision = ++loadRevisionRef.current;
+    const storeIdNum = isAdmin
+      ? selectedStoreId
+      : (user?.storeId && Number(user.storeId) > 0 ? Number(user.storeId) : null);
+    if (!storeIdNum || storeIdNum <= 0) {
+      setTransactions([]);
+      setReceipts([]);
+      setShiftSummary(null);
+      setFetchError(t("admin:ui.selectStoreFirst"));
+      setIsLoading(false);
+      return;
+    }
+
     setIsLoading(true);
     try {
-      const storeIdNum = isAdmin ? selectedStoreId : (user?.storeId ? Number(user.storeId) : 1);
-      const [txList, rcList, summary] = await Promise.all([
-        paymentsApi.listBankTransactions(storeIdNum, selectedDate).catch(() => null),
-        paymentsApi.listReceipts(storeIdNum).catch(() => null),
-        paymentsApi.getShiftSummary(storeIdNum, selectedDate).catch(() => null),
+      const [txRes, rcRes, summaryRes] = await Promise.allSettled([
+        paymentsApi.listBankTransactions(storeIdNum, selectedDate),
+        paymentsApi.listReceipts(storeIdNum),
+        paymentsApi.getShiftSummary(storeIdNum, selectedDate),
       ]);
       if (revision !== loadRevisionRef.current) return;
 
-      if (txList !== null && txList !== undefined) {
-        const converted = txList.map((tx) =>
+      const errors: string[] = [];
+
+      if (txRes.status === "fulfilled" && txRes.value !== null && txRes.value !== undefined) {
+        const converted = txRes.value.map((tx) =>
           fromBackendBankTxToItem(
             tx,
             String(storeIdNum),
@@ -152,24 +178,32 @@ export const IncomingTransfersPage: React.FC = () => {
         setTransactions(converted.filter(tx => businessDate(new Date(tx.transactionDate)) === selectedDate));
       } else {
         setTransactions([]);
+        if (txRes.status === "rejected") errors.push(getErrorMessage(txRes.reason));
       }
 
-      if (rcList !== null && rcList !== undefined) {
-        setReceipts(rcList.filter(receipt => businessDate(new Date(receipt.createdAt)) === selectedDate));
+      if (rcRes.status === "fulfilled" && rcRes.value !== null && rcRes.value !== undefined) {
+        setReceipts(rcRes.value.filter(receipt => businessDate(new Date(receipt.createdAt)) === selectedDate));
       } else {
         setReceipts([]);
+        if (rcRes.status === "rejected") errors.push(getErrorMessage(rcRes.reason));
       }
 
-      setShiftSummary(summary);
-      setFetchError(txList === null || rcList === null || summary === null);
+      if (summaryRes.status === "fulfilled") {
+        setShiftSummary(summaryRes.value);
+      } else {
+        setShiftSummary(null);
+        errors.push(getErrorMessage(summaryRes.reason));
+      }
+
+      setFetchError(errors.length > 0 ? errors.join(" · ") : "");
     } catch (err) {
       if (revision !== loadRevisionRef.current) return;
       console.warn("Lỗi tải dữ liệu payment từ backend:", err);
-      setFetchError(true);
+      setFetchError(getErrorMessage(err));
     } finally {
       if (revision === loadRevisionRef.current) setIsLoading(false);
     }
-  }, [isAdmin, selectedStoreId, user?.storeId, activeStoreName, selectedDate]);
+  }, [isAdmin, selectedStoreId, user?.storeId, activeStoreName, selectedDate, t]);
 
   useEffect(() => {
     loadPaymentData();
@@ -178,7 +212,7 @@ export const IncomingTransfersPage: React.FC = () => {
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<
-    "ALL" | "RECONCILED" | "PENDING_RECONCILIATION" | "UNASSIGNED"
+    "ALL" | "RECONCILED" | "PENDING_RECONCILIATION" | "UNASSIGNED" | "LATE_RECEIPT" | "IGNORED"
   >("ALL");
 
   const [receiptStatusFilter, setReceiptStatusFilter] = useState<
@@ -267,7 +301,8 @@ export const IncomingTransfersPage: React.FC = () => {
 
   // Xử lý xác nhận hủy biên lai thu tiền nhầm
   const handleConfirmVoid = async () => {
-    if (!voidingReceipt) return;
+    if (!voidingReceipt || voidLockRef.current) return;
+    voidLockRef.current = true;
     setIsVoiding(true);
     try {
       await paymentsApi.voidReceipt(voidingReceipt.id, voidReason);
@@ -278,6 +313,7 @@ export const IncomingTransfersPage: React.FC = () => {
       console.error("receipt void failed:", err);
       message.error(t("business:transfers.voidFailed", { detail: getErrorMessage(err) }));
     } finally {
+      voidLockRef.current = false;
       setIsVoiding(false);
     }
   };
@@ -326,7 +362,8 @@ export const IncomingTransfersPage: React.FC = () => {
           {isAdmin && stores.length > 0 && (
             <Select
               aria-label={t("business:transfers.selectStore")}
-              value={selectedStoreId}
+              value={selectedStoreId ?? undefined}
+              placeholder={t("admin:ui.selectStoreFirst")}
               style={{ minWidth: 220 }}
               options={stores.map((s) => ({
                 value: Number(s.id),
@@ -423,6 +460,7 @@ export const IncomingTransfersPage: React.FC = () => {
             type="button"
             className={styles.printHandoverBtn}
             onClick={handleExportExcel}
+            disabled={isLoading || (receipts.length === 0 && transactions.length === 0)}
             title={t("business:transfers.exportLedgerExcel")}
           >
             <FileSpreadsheet size={16} />
@@ -472,7 +510,7 @@ export const IncomingTransfersPage: React.FC = () => {
             }}
           >
             <AlertCircle size={20} />
-            <span>{t("admin:system.notConnected")}</span>
+            <span>{fetchError}</span>
           </div>
           <button
             type="button"
@@ -629,6 +667,8 @@ export const IncomingTransfersPage: React.FC = () => {
                   { key: "RECONCILED", label: t("business:transfers.reconciled") },
                   { key: "PENDING_RECONCILIATION", label: t("business:transfers.pending") },
                   { key: "UNASSIGNED", label: t("business:transfers.unassigned") },
+                  { key: "LATE_RECEIPT", label: t("payments:receiptStatuses.LATE_RECEIPT") },
+                  { key: "IGNORED", label: t("payments:receiptStatuses.IGNORED") },
                 ].map((f) => {
                   const isActive = statusFilter === f.key;
                   return (
@@ -644,7 +684,9 @@ export const IncomingTransfersPage: React.FC = () => {
                             | "ALL"
                             | "RECONCILED"
                             | "PENDING_RECONCILIATION"
-                            | "UNASSIGNED",
+                            | "UNASSIGNED"
+                            | "LATE_RECEIPT"
+                            | "IGNORED",
                         )
                       }
                     >
@@ -701,7 +743,7 @@ export const IncomingTransfersPage: React.FC = () => {
                           STT: #{String(rc.queueNumber || 1).padStart(3, "0")}
                         </div>
                       </td>
-                      <td>{new Date(rc.createdAt).toLocaleTimeString("vi-VN")}</td>
+                      <td>{new Date(rc.createdAt).toLocaleTimeString(timeLocale, { timeZone: "Asia/Ho_Chi_Minh" })}</td>
                       <td>
                         <span style={{ fontWeight: 700, fontSize: 12 }}>
                           {rc.method === "CASH"
@@ -823,7 +865,7 @@ export const IncomingTransfersPage: React.FC = () => {
                           Ref: {tx.referenceCode}
                         </div>
                       </td>
-                      <td>{new Date(tx.transactionDate).toLocaleTimeString("vi-VN")}</td>
+                      <td>{new Date(tx.transactionDate).toLocaleTimeString(timeLocale, { timeZone: "Asia/Ho_Chi_Minh" })}</td>
                       <td>
                         <strong style={{ fontSize: 14, color: "#1e7a46" }}>
                           +{formatVnd(tx.amount)}
@@ -863,6 +905,16 @@ export const IncomingTransfersPage: React.FC = () => {
                         {tx.status === "UNASSIGNED" && (
                           <span className={`${styles.statusTag} ${styles.tagUnassigned}`}>
                             {t("business:transfers.unassigned")}
+                          </span>
+                        )}
+                        {tx.status === "LATE_RECEIPT" && (
+                          <span className={`${styles.statusTag} ${styles.tagPending}`}>
+                            <Clock3 size={12} /> {t("payments:receiptStatuses.LATE_RECEIPT")}
+                          </span>
+                        )}
+                        {tx.status === "IGNORED" && (
+                          <span className={`${styles.statusTag} ${styles.tagUnassigned}`}>
+                            {t("payments:receiptStatuses.IGNORED")}
                           </span>
                         )}
                       </td>

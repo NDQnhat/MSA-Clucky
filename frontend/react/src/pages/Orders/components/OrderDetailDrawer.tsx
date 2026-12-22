@@ -32,6 +32,8 @@ import styles from "../orders.module.css";
 import { CodEvidencePanel } from "./CodEvidencePanel";
 import { ShipmentSimulationPanel } from "../../../components/ShipmentSimulationPanel";
 import { displayPaymentStatus, fulfillmentLabel, getFulfillmentMode } from "../../../lib/order-fulfillment";
+import { pickLocalized } from "../../../lib/bilingual";
+import { canCreateOrderRefundRequest } from "../../../lib/counter-payment-utils";
 
 interface Props {
   order: AdminOrder | null;
@@ -75,6 +77,9 @@ export function OrderDetailDrawer({
   const [accountNo, setAccountNo] = useState("");
   const [accountName, setAccountName] = useState("");
   const [submittingRefund, setSubmittingRefund] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
+  const actionLockRef = useRef(false);
+  const refundLockRef = useRef(false);
   const [banks, setBanks] = useState<VietQrBank[]>([]);
   const [banksLoading, setBanksLoading] = useState(false);
   const [banksError, setBanksError] = useState("");
@@ -92,6 +97,22 @@ export function OrderDetailDrawer({
   }, [createRefundOpen, banks.length]);
   if (!order) return null;
   const paymentState = displayPaymentStatus(order, tracking?.merchantPaymentStatus);
+  const runStatusChange = async (
+    id: string,
+    nextStatus: AdminOrder["status"],
+    changeReason?: string,
+  ): Promise<boolean> => {
+    if (actionLockRef.current) return false;
+    actionLockRef.current = true;
+    setActionBusy(true);
+    try {
+      return Boolean(await onStatusChange(id, nextStatus, changeReason));
+    } finally {
+      actionLockRef.current = false;
+      setActionBusy(false);
+    }
+  };
+  const canCreateRefund = canCreateOrderRefundRequest(order, isStaff);
   return (
     <>
       <Drawer
@@ -196,7 +217,7 @@ export function OrderDetailDrawer({
                   const s = stores.find((item) => Number(item.id) === Number(order.storeId));
                   return (
                     <>
-                      <div>{s?.name || order.storeName}</div>
+                      <div>{s ? pickLocalized(s.nameI18n, s.name, locale) : order.storeName}</div>
                       {s?.address && <small style={{ color: "#6b6259" }}>{s.address}</small>}
                     </>
                   );
@@ -307,15 +328,19 @@ export function OrderDetailDrawer({
             {order.status === "CONFIRMED" && (
               <Button
                 type="primary"
+                loading={actionBusy}
+                disabled={actionBusy}
                 icon={<ChefHat size={16} />}
-                onClick={() => onStatusChange(order.id, "PREPARING")}
+                onClick={() => void runStatusChange(order.id, "PREPARING")}
               > {t("business:orderdetaildrawer.startPreparation")} </Button>
             )}
             {order.status === "PREPARING" && (
               <Button
                 type="primary"
+                loading={actionBusy}
+                disabled={actionBusy}
                 icon={<PackageCheck size={16} />}
-                onClick={() => onStatusChange(order.id, "READY")}
+                onClick={() => void runStatusChange(order.id, "READY")}
               > {t("business:orderdetaildrawer.mealReady")} </Button>
             )}
             {!onOpenFinance && order.paymentStatus === "PENDING" && order.total > 0 &&
@@ -326,6 +351,7 @@ export function OrderDetailDrawer({
                 onCollectCounter ? (
                   <Button
                     type="primary"
+                    disabled={actionBusy}
                     icon={<Wallet size={16} />}
                     onClick={() => onCollectCounter(order)}
                   >
@@ -334,20 +360,22 @@ export function OrderDetailDrawer({
                 ) : (
                   order.paymentMethod === "COD" &&
                   order.orderType === "PICKUP" && ["CONFIRMED", "PREPARING", "READY"].includes(order.status) &&
-                  <CodEvidencePanel orderId={order.id} onCollect={() => onStatusChange(order.id, order.status, "COLLECT_COD")} />
+                  <CodEvidencePanel orderId={order.id} onCollect={() => runStatusChange(order.id, order.status, "COLLECT_COD")} />
                 )
               )}
             {order.orderType === 'PICKUP' && order.status === 'READY' && (
               <Button
                 type="primary"
-                disabled={!["PAID", "COLLECTED"].includes(order.paymentStatus)}
+                loading={actionBusy}
+                disabled={actionBusy || !["PAID", "COLLECTED"].includes(order.paymentStatus)}
                 icon={<CheckCircle2 size={16} />}
-                onClick={() => onStatusChange(order.id, "COMPLETED")}
+                onClick={() => void runStatusChange(order.id, "COMPLETED")}
               > {getFulfillmentMode(order) === 'DINE_IN' ? i18n.t("shipping:ui.confirmTheCustomerCollectedTheOrderAtTheCounter") : t("business:pickupFlow.handover")} </Button>
             )}
             {["PENDING_PAYMENT", "CONFIRMED"].includes(order.status) && (
               <Button
                 danger
+                disabled={actionBusy}
                 icon={<XCircle size={16} />}
                 onClick={() => {
                   setReason("");
@@ -355,15 +383,11 @@ export function OrderDetailDrawer({
                 }}
               > {t("business:orderdetaildrawer.rejectCancelOrder")} </Button>
             )}
-            {order.status === "CANCELLED" &&
-              order.paymentMethod === "BANK_TRANSFER" &&
-              order.paymentStatus === "PAID" &&
-              !order.hasRefundRequest &&
-              !order.refundStatus &&
-              !isStaff && (
+            {canCreateRefund && (
                 <Button
                   danger
                   type="primary"
+                  disabled={actionBusy || submittingRefund}
                   onClick={() => {
                     setRefundReason(t("business:orderdetaildrawer.eligibleRefundNotice"));
                     setBankBin("");
@@ -389,29 +413,36 @@ export function OrderDetailDrawer({
       <Modal
         title={`${t("business:orderdetaildrawer.createRefundRequest")} - ${order.orderCode}`}
         open={createRefundOpen}
-        onCancel={() => setCreateRefundOpen(false)}
+        onCancel={() => { if (!refundLockRef.current) setCreateRefundOpen(false); }}
         okText={t("business:orderdetaildrawer.submitRefundRequest")}
         cancelText={t("business:orderdetaildrawer.close")}
         confirmLoading={submittingRefund}
+        cancelButtonProps={{ disabled: submittingRefund }}
         okButtonProps={{
           danger: true,
-          disabled: !refundReason.trim() || !bankBin || !/^\d{1,80}$/.test(accountNo.trim()) || !accountName.trim(),
+          disabled: submittingRefund || !refundReason.trim() || !bankBin || !/^\d{1,80}$/.test(accountNo.trim()) || !accountName.trim(),
         }}
         onOk={async () => {
+          if (refundLockRef.current) return;
+          refundLockRef.current = true;
           setSubmittingRefund(true);
-          const ok = await createRefund({
-            orderId: Number(order.id),
-            reason: refundReason.trim(),
-            bankBin,
-            bankName,
-            bankAccountNo: accountNo.trim(),
-            bankAccountName: accountName.trim(),
-          });
-          setSubmittingRefund(false);
-          if (ok) {
-            setCreateRefundOpen(false);
-            onChanged?.();
-            message.success(t("business:orderdetaildrawer.refundRequestSuccess"));
+          try {
+            const ok = await createRefund({
+              orderId: Number(order.id),
+              reason: refundReason.trim(),
+              bankBin,
+              bankName,
+              bankAccountNo: accountNo.trim(),
+              bankAccountName: accountName.trim(),
+            });
+            if (ok) {
+              setCreateRefundOpen(false);
+              onChanged?.();
+              message.success(t("business:orderdetaildrawer.refundRequestSuccess"));
+            }
+          } finally {
+            refundLockRef.current = false;
+            setSubmittingRefund(false);
           }
         }}
       >
@@ -472,12 +503,14 @@ export function OrderDetailDrawer({
       <Modal
         title={t("business:orderdetaildrawer.cancelOrder", { value1: order.orderCode })}
         open={cancelOpen}
-        onCancel={() => setCancelOpen(false)}
+        onCancel={() => { if (!actionLockRef.current) setCancelOpen(false); }}
         okText={t("business:id.confirmCancellation")}
         cancelText={t("business:id.keepOrder")}
-        okButtonProps={{ danger: true, disabled: !reason.trim() }}
+        confirmLoading={actionBusy}
+        cancelButtonProps={{ disabled: actionBusy }}
+        okButtonProps={{ danger: true, disabled: actionBusy || !reason.trim() }}
         onOk={async () => {
-          const success = await onStatusChange(order.id, "CANCELLED", reason.trim());
+          const success = await runStatusChange(order.id, "CANCELLED", reason.trim());
           if (success) {
             setCancelOpen(false);
             onClose();

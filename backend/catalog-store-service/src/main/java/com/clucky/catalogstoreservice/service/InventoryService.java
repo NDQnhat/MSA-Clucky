@@ -192,6 +192,8 @@ public class InventoryService {
                 sp.setIsSoldOut(true);
             } else if (request.getIsSoldOut() != null) {
                 sp.setIsSoldOut(request.getIsSoldOut());
+            } else if (oldQuantity <= 0) {
+                sp.setIsSoldOut(false);
             }
             storeProductRepository.saveAndFlush(sp);
         });
@@ -215,6 +217,7 @@ public class InventoryService {
         storeInventoryRepository.saveAndFlush(inventory);
         storeProductRepository.findByStoreIdAndProductId(storeId, productId).ifPresent(product -> {
             if (quantity == 0) product.setIsSoldOut(true);
+            else if (previous <= 0 && quantity > 0) product.setIsSoldOut(false);
             storeProductRepository.saveAndFlush(product);
         });
         evaluateStockEpisode(storeId, inventory.getProduct(), previous, quantity, inventory.getStore().getLowStockThreshold());
@@ -233,6 +236,7 @@ public class InventoryService {
             throw new ApiException(ErrorCode.PRODUCT_OUT_OF_STOCK, "Món ăn đã tạm hết hoặc ngừng bán tại chi nhánh");
         }
 
+        // Pessimistic row lock serializes concurrent reservations; enforce optimistic version whenever supplied.
         if (expectedVersion != null && !expectedVersion.equals(inventory.getVersion())) {
             LOG.warn("event=inventory_version_conflict storeId={} productId={} currentVer={} expectedVer={}",
                     storeId, productId, inventory.getVersion(), expectedVersion);
@@ -266,8 +270,7 @@ public class InventoryService {
             throw new ApiException(ErrorCode.INVALID_THRESHOLD);
         }
 
-        if (com.clucky.catalogstoreservice.config.CurrentActor.require().role() == com.clucky.catalogstoreservice.dto.Role.ADMIN || expectedVersion != null)
-            events.expect("stores", storeId, expectedVersion);
+        events.expect("stores", storeId, expectedVersion);
         Store store = storeRepository.findById(storeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy chi nhánh: " + storeId));
 
@@ -480,8 +483,6 @@ public class InventoryService {
     }
 
     static void checkAdminVersion(Long version, Long expectedVersion) {
-        if (com.clucky.catalogstoreservice.config.CurrentActor.require().role() != com.clucky.catalogstoreservice.dto.Role.ADMIN
-                && expectedVersion == null) return;
         if (expectedVersion == null || expectedVersion < 0)
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         if (!expectedVersion.equals(version)) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);

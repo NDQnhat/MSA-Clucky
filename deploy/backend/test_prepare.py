@@ -39,6 +39,7 @@ class BackendEnvironmentTest(unittest.TestCase):
         self.release = "a" * 40 + "-100-1"
         self.values = {
             "POSTGRES_PASSWORD": "database-test-credential-123",
+            "REDIS_PASSWORD": "redis-test-credential-1234",
             "JWT_SECRET": "jwt-test-credential-at-least-32-bytes-123",
             "FRONTEND_CUSTOMER_URL": "https://customer.test",
             "FRONTEND_ADMIN_URL": "https://admin.test",
@@ -136,10 +137,10 @@ class BackendEnvironmentTest(unittest.TestCase):
 
     def test_shipping_demo_flag_is_explicit_and_remains_private(self):
         defaults = validate_environment(json.dumps(self.values))
-        self.assertEqual(defaults["SHIPPING_MOCK_ENABLED"], "true")
+        self.assertEqual(defaults["SHIPPING_MOCK_ENABLED"], "false")
         prepare(self.root, self.release, json.dumps(self.values))
         default_content = (self.root / "backend/incoming" / self.release / "runtime.env").read_text()
-        self.assertIn("SHIPPING_MOCK_ENABLED='true'", default_content)
+        self.assertIn("SHIPPING_MOCK_ENABLED='false'", default_content)
 
         for flag in ("true", "false"):
             with self.subTest(flag=flag):
@@ -152,6 +153,22 @@ class BackendEnvironmentTest(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 with self.assertRaisesRegex(ValueError, "SHIPPING_MOCK_ENABLED"):
                     validate_environment(json.dumps({**self.values, "SHIPPING_MOCK_ENABLED": invalid}))
+
+    def test_redis_password_and_domain_secrets_are_validated(self):
+        missing_redis = {k: v for k, v in self.values.items() if k != "REDIS_PASSWORD"}
+        with self.assertRaisesRegex(ValueError, "REDIS_PASSWORD"):
+            validate_environment(json.dumps(missing_redis))
+        with self.assertRaisesRegex(ValueError, "REDIS_PASSWORD"):
+            validate_environment(json.dumps({**self.values, "REDIS_PASSWORD": "change-me-1234567890"}))
+        strong = "a-strong-domain-key-with-at-least-32-bytes"
+        for key in ("CLUCKY_VOUCHER_HMAC_KEY", "CLUCKY_VOUCHER_ENC_KEY", "INTERNAL_HMAC_SECRET",
+                    "OTP_HMAC_SECRET", "LOYALTY_CONTACT_HMAC_KEY", "EMAIL_ENC_KEY"):
+            validated = validate_environment(json.dumps({**self.values, key: strong}))
+            self.assertEqual(validated[key], strong)
+            with self.assertRaisesRegex(ValueError, key):
+                validate_environment(json.dumps({**self.values, key: "short"}))
+            with self.assertRaisesRegex(ValueError, key):
+                validate_environment(json.dumps({**self.values, key: "clucky-dev-secret-placeholder-1234567890"}))
 
     def test_shared_secret_keeps_frontend_mapbox_tokens_out_of_backend_runtime(self):
         settings = {**self.values, "MAPBOX_GEOCODING_TOKEN": "sk.server-mapbox",

@@ -4,7 +4,7 @@ import { useTranslations } from "next-intl";
 import { getErrorMessage } from "@/lib/api";
 import { useLocaleTools } from "@/lib/i18n/hooks";
 
-import { useState, useEffect, use } from "react";
+import { useState, useEffect, useRef, use } from "react";
 import { useNavigationRouter as useRouter } from "@/components/ui-loader/use-navigation-router";
 import Link from "@/components/ui-loader/navigation-link";
 import {
@@ -46,6 +46,8 @@ import { pickLocalized } from "@/lib/bilingual";
 import { stores as FALLBACK_STORES } from "@/lib/products";
 import { fillOrderImages } from "@/lib/order-images";
 import { OrderItemReviews } from "@/components/reviews/order-item-reviews";
+import { canRequestRefund } from "@/lib/refund";
+import { isSafeHttpUrl } from "@/lib/url-safety";
 import type { Order } from "@/lib/types/order";
 import styles from "./tracking.module.css";
 
@@ -90,42 +92,68 @@ export default function OrderTrackingPage({
   const [createRefundForm, setCreateRefundForm] = useState({ bankBin: "", bankName: "", accountNumber: "", accountHolderName: "", reason: "" });
   const [submittingCreateRefund, setSubmittingCreateRefund] = useState(false);
 
-  // INT-68: 5-second polling interval for order status until terminal status
+  const cancelLockRef = useRef(false);
+  const [cancelling, setCancelling] = useState(false);
+  const reorderLockRef = useRef(false);
+  const [reordering, setReordering] = useState(false);
+  const refundCreateLockRef = useRef(false);
+  const bankUpdateLockRef = useRef(false);
+
+  // INT-68: Visibility-aware polling with in-flight guard, error backoff, and stop on 401/403/404
   useEffect(() => {
-    let timer: NodeJS.Timeout | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     let isMounted = true;
+    let inFlight = false;
+    let failCount = 0;
+
+    const scheduleNext = (delayMs: number) => {
+      if (!isMounted) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { void fetchCurrentOrder(); }, delayMs);
+    };
 
     const fetchCurrentOrder = async () => {
+      if (!isMounted || inFlight) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        scheduleNext(5000);
+        return;
+      }
+      inFlight = true;
       try {
         const isNumeric = /^\d+$/.test(id);
         const beOrder = isNumeric ? await orderApi.getById(id) : await orderApi.getByCode(id);
         if (!isMounted || !beOrder) return;
+        failCount = 0;
         const mapped = mapBackendOrderToOrder(beOrder);
         setServerOrder(mapped);
         setLoadError("");
 
         if (["COMPLETED", "CANCELLED", "DELIVERY_FAILED"].includes(mapped.status)) {
-          if (timer) {
-            clearInterval(timer);
-            timer = null;
-          }
           setIsPolling(false);
         } else {
           setIsPolling(true);
+          scheduleNext(5000);
         }
       } catch (error) {
         if (!isMounted) return;
         setLoadError(getErrorMessage(error));
         setIsPolling(false);
+        const status = (error as { status?: number })?.status;
+        if (status === 401 || status === 403 || status === 404) {
+          return;
+        }
+        failCount = Math.min(failCount + 1, 5);
+        scheduleNext(Math.min(30000, 5000 * Math.pow(2, failCount - 1)));
+      } finally {
+        inFlight = false;
       }
     };
 
-    fetchCurrentOrder();
-    timer = setInterval(fetchCurrentOrder, 5000);
+    void fetchCurrentOrder();
 
     return () => {
       isMounted = false;
-      if (timer) clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
   }, [id]);
 
@@ -147,14 +175,29 @@ export default function OrderTrackingPage({
 
   useEffect(() => {
     if (!order?.id) return;
+    if (!["BANK_TRANSFER", "SPLIT"].includes(order.paymentMethod)) return;
     let active = true;
     const isNumeric = /^\d+$/.test(order.id);
     if (!isNumeric) return;
     let pollTimer: number | undefined;
+    let inFlight = false;
+    let failCount = 0;
+    const schedule = (delay: number) => {
+      if (!active) return;
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+      pollTimer = window.setTimeout(() => void loadRefund(), delay);
+    };
     const loadRefund = async () => {
+      if (!active || inFlight) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        schedule(6000);
+        return;
+      }
+      inFlight = true;
       try {
         const list = await refundApi.list({ orderId: Number(order.id) });
         if (!active) return;
+        failCount = 0;
         const latest = Array.isArray(list) && list.length > 0 ? list[0] : null;
         if (latest) {
           setRefund(latest);
@@ -166,15 +209,19 @@ export default function OrderTrackingPage({
           }));
         }
         const shouldContinuePolling = ["CANCELLED", "DELIVERY_FAILED"].includes(order.status)
-          && ["BANK_TRANSFER", "SPLIT"].includes(order.paymentMethod)
           && latest?.status !== "REFUNDED";
         if (shouldContinuePolling && active) {
-          pollTimer = window.setTimeout(() => void loadRefund(), 6000);
+          schedule(6000);
         }
-      } catch {
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 401 || status === 403 || status === 404) return;
+        failCount = Math.min(failCount + 1, 5);
         if (active && ["CANCELLED", "DELIVERY_FAILED"].includes(order.status)) {
-          pollTimer = window.setTimeout(() => void loadRefund(), 8000);
+          schedule(Math.min(30000, 8000 * Math.pow(2, failCount - 1)));
         }
+      } finally {
+        inFlight = false;
       }
     };
     void loadRefund();
@@ -188,11 +235,14 @@ export default function OrderTrackingPage({
     if (refund?.id && refund.status === "REFUNDED") {
       let active = true;
       refundApi.getEvidence(refund.id).then((res) => {
-        const url = res?.accessUrl || (res as any)?.signedUrl;
-        if (active && url) {
-          setEvidenceUrl(url);
+        const rawUrl = res?.accessUrl || (res as { signedUrl?: string })?.signedUrl;
+        const safeUrl = isSafeHttpUrl(rawUrl);
+        if (active) {
+          setEvidenceUrl(safeUrl);
         }
-      }).catch(() => {});
+      }).catch(() => {
+        if (active) setEvidenceUrl(null);
+      });
       return () => { active = false; };
     } else {
       setEvidenceUrl(null);
@@ -287,7 +337,9 @@ export default function OrderTrackingPage({
   const PaymentIcon = displayPaymentCopy.icon;
 
   const handleCancel = async () => {
-    if (!cancelReason.trim()) return;
+    if (!cancelReason.trim() || cancelLockRef.current) return;
+    cancelLockRef.current = true;
+    setCancelling(true);
     try {
       await cancelOrder(order.id, cancelReason.trim());
       setCancelOpen(false);
@@ -304,11 +356,15 @@ export default function OrderTrackingPage({
       } catch (reloadError) {
         setLoadError(getErrorMessage(reloadError));
       }
+    } finally {
+      cancelLockRef.current = false;
+      setCancelling(false);
     }
   };
 
   const handleCreateRefund = async () => {
-    if (!order?.id) return;
+    if (!order?.id || refundCreateLockRef.current) return;
+    refundCreateLockRef.current = true;
     setSubmittingCreateRefund(true);
     try {
       const res = await refundApi.create({
@@ -325,6 +381,7 @@ export default function OrderTrackingPage({
     } catch (err: unknown) {
       notify.error(getErrorMessage(err));
     } finally {
+      refundCreateLockRef.current = false;
       setSubmittingCreateRefund(false);
     }
   };
@@ -494,10 +551,21 @@ export default function OrderTrackingPage({
               {terminal ? (
                 <button
                   type="button"
+                  disabled={reordering}
                   className={`${styles.primaryButton} ${styles.exploreAction}`}
                   onClick={async () => {
-                    await reorder(order);
-                    router.push(`/checkout?storeId=${encodeURIComponent(order.storeId)}`);
+                    if (reorderLockRef.current) return;
+                    reorderLockRef.current = true;
+                    setReordering(true);
+                    try {
+                      await reorder(order);
+                      router.push(`/checkout?storeId=${encodeURIComponent(order.storeId)}`);
+                    } catch (err) {
+                      notify.error(getErrorMessage(err));
+                    } finally {
+                      reorderLockRef.current = false;
+                      setReordering(false);
+                    }
                   }}
                 >
                   <RotateCcw size={17} /> {t("business.id.reorderTheseItems")}
@@ -524,7 +592,7 @@ export default function OrderTrackingPage({
                   {t("business.id.cancelThisOrder")}
                 </button>
               )}
-              {(!refund?.status || refund.status === "REJECTED") && (!order.refundStatus || order.refundStatus === "REJECTED") && ["CANCELLED", "DELIVERY_FAILED"].includes(order.status) && order.paymentMethod === "BANK_TRANSFER" && (order.paymentStatus === "PAID" || order.paymentStatus === "PENDING") && (
+              {canRequestRefund(order, refund?.status) && (
                 <button
                   type="button"
                   className={styles.outlineButton}
@@ -734,37 +802,15 @@ export default function OrderTrackingPage({
                         <CircleAlert size={16} />{" "}
                         {t("business.id.refundRejectedNotice")}{refund?.reviewNote ? ` (${refund.reviewNote})` : ""}
                       </p>
-                      <button
-                        type="button"
-                        className={styles.outlineButton}
-                        style={{ fontSize: "13px", padding: "8px 16px", marginTop: "8px" }}
-                        onClick={() => {
-                          setCreateRefundForm({ bankBin: "", bankName: "", accountNumber: "", accountHolderName: "", reason: "" });
-                          setCreateRefundOpen(true);
-                        }}
-                      >
-                        <RotateCcw size={15} /> {t("business.id.requestRefund")}
-                      </button>
                     </div>
                   );
                 }
-                if (!activeRefundStatus && ["CANCELLED", "DELIVERY_FAILED"].includes(order.status) && order.paymentMethod === "BANK_TRANSFER" && order.paymentStatus === "PAID") {
+                if (!activeRefundStatus && canRequestRefund(order, refund?.status)) {
                   return (
                     <div style={{ background: "#fffaf3", border: "1px solid #e8e2d9", borderRadius: "14px", padding: "14px 18px", marginTop: "14px" }}>
-                      <p style={{ margin: "0 0 10px", color: "#8f1216", fontSize: "14px", fontWeight: 600, display: "flex", alignItems: "center", gap: "6px" }}>
+                      <p style={{ margin: 0, color: "#8f1216", fontSize: "14px", fontWeight: 600, display: "flex", alignItems: "center", gap: "6px" }}>
                         <CircleAlert size={16} /> {t("business.id.eligibleRefundCancelledNotice")}
                       </p>
-                      <button
-                        type="button"
-                        className={styles.outlineButton}
-                        style={{ fontSize: "13px", padding: "8px 16px" }}
-                        onClick={() => {
-                          setCreateRefundForm((prev) => ({ ...prev, accountHolderName: "" }));
-                          setCreateRefundOpen(true);
-                        }}
-                      >
-                        {t("business.id.requestRefund")}
-                      </button>
                     </div>
                   );
                 }
@@ -815,7 +861,7 @@ export default function OrderTrackingPage({
               <button
                 type="button"
                 className={styles.primaryButton}
-                disabled={!cancelReason.trim()}
+                disabled={cancelling || !cancelReason.trim()}
                 onClick={handleCancel}
               >
                 {t("business.id.confirmCancellation")}
@@ -853,7 +899,8 @@ export default function OrderTrackingPage({
                 className={styles.primaryButton}
                 disabled={submittingBank || !bankForm.bankBin || !/^\d{1,80}$/.test(bankForm.accountNumber.trim()) || !bankForm.accountHolderName.trim()}
                 onClick={async () => {
-                  if (!refund?.id) return;
+                  if (!refund?.id || bankUpdateLockRef.current) return;
+                  bankUpdateLockRef.current = true;
                   try {
                     setSubmittingBank(true);
                     const updated = await refundApi.updateBankDetails(refund.id, {
@@ -869,6 +916,7 @@ export default function OrderTrackingPage({
                   } catch (err) {
                     notify.error(getErrorMessage(err));
                   } finally {
+                    bankUpdateLockRef.current = false;
                     setSubmittingBank(false);
                   }
                 }}

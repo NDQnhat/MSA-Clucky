@@ -21,11 +21,17 @@ import styles from "./chat-widget.module.css";
 const SESSION_STORAGE_KEY = "clucky_assistant_session_id";
 type ChatWidgetMessage = AssistantHistoryMessage & { fallback?: boolean };
 
+function createAssistantSessionId(): string {
+  return typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function getOrCreateAssistantSessionId(): string {
   if (typeof window === "undefined") return "ssr";
   let id = localStorage.getItem(SESSION_STORAGE_KEY);
   if (!id) {
-    id = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `chat-${Date.now()}`;
+    id = createAssistantSessionId();
     localStorage.setItem(SESSION_STORAGE_KEY, id);
   }
   return id;
@@ -136,9 +142,24 @@ function ChatWidgetInner() {
     }
   }, [urlStoreId]);
 
+  const prevUserIdRef = useRef<number | null | undefined>(undefined);
   useEffect(() => {
-    setSessionId(getOrCreateAssistantSessionId());
-  }, []);
+    if (!session.ready) return;
+    const currentId = session.user?.userId ?? null;
+    if (prevUserIdRef.current === undefined) {
+      prevUserIdRef.current = currentId;
+      setSessionId(getOrCreateAssistantSessionId());
+      return;
+    }
+    if (prevUserIdRef.current !== currentId) {
+      prevUserIdRef.current = currentId;
+      const nextId = createAssistantSessionId();
+      try { localStorage.setItem(SESSION_STORAGE_KEY, nextId); } catch {}
+      setSessionId(nextId);
+      setMessages([]);
+      setHistoryLoadedFor("");
+    }
+  }, [session.ready, session.user?.userId]);
 
   useEffect(() => {
     if (!open) return;
@@ -150,11 +171,6 @@ function ChatWidgetInner() {
     }).catch(() => {});
     return () => { active = false; };
   }, [open, locale]);
-
-  useEffect(() => {
-    setMessages([]);
-    setHistoryLoadedFor("");
-  }, [session.user?.userId]);
 
   useEffect(() => {
     if (!open || !sessionId) return;
@@ -252,7 +268,7 @@ function ChatWidgetInner() {
     if (sessionId) {
       await assistantApi.clearHistory(sessionId, locale).catch(() => {});
     }
-    const nextId = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `chat-${Date.now()}`;
+    const nextId = createAssistantSessionId();
     localStorage.setItem(SESSION_STORAGE_KEY, nextId);
     setSessionId(nextId);
     setMessages([]);

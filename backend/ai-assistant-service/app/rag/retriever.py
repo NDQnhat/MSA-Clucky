@@ -2,12 +2,22 @@ import asyncio
 import re
 from typing import Any
 
+from app.config import get_settings
 from app.db.postgres import _connect
 from app.rag.embeddings import embed_text
 from app.schemas import Locale
 
 
-def _vector_search_sync(vec_literal: str, lang: Locale, top_k: int) -> list[dict[str, Any]]:
+def _escape_ilike(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _vector_search_sync(
+    vec_literal: str,
+    lang: Locale,
+    top_k: int,
+    min_similarity: float,
+) -> list[dict[str, Any]]:
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -15,11 +25,13 @@ def _vector_search_sync(vec_literal: str, lang: Locale, top_k: int) -> list[dict
                 SELECT source_type, source_id, lang, content, metadata,
                        1 - (embedding <=> %s::vector) AS score
                 FROM ai_service.knowledge_chunks
-                WHERE lang = %s AND embedding IS NOT NULL
+                WHERE lang = %s
+                  AND embedding IS NOT NULL
+                  AND (1 - (embedding <=> %s::vector)) >= %s
                 ORDER BY embedding <=> %s::vector ASC
                 LIMIT %s
                 """,
-                (vec_literal, lang, vec_literal, top_k),
+                (vec_literal, lang, vec_literal, min_similarity, vec_literal, top_k),
             )
             return list(cur.fetchall())
 
@@ -53,12 +65,12 @@ def _keyword_search_sync(
     terms = [(tok, 1) for tok in tokens] + [(ph, 3) for ph in phrases]
     if not terms:
         return []
-    conditions = " OR ".join("content ILIKE %s" for _ in terms)
+    conditions = " OR ".join("content ILIKE %s ESCAPE '\\'" for _ in terms)
     score_expr = " + ".join(
-        f"(CASE WHEN content ILIKE %s THEN {weight} ELSE 0 END)"
+        f"(CASE WHEN content ILIKE %s ESCAPE '\\' THEN {weight} ELSE 0 END)"
         for _, weight in terms
     )
-    patterns = [f"%{text}%" for text, _ in terms]
+    patterns = [f"%{_escape_ilike(text)}%" for text, _ in terms]
     params = tuple(patterns) + (lang,) + tuple(patterns) + (top_k,)
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -77,12 +89,15 @@ def _keyword_search_sync(
 
 
 async def retrieve_knowledge(query: str, lang: Locale, top_k: int = 5) -> list[dict[str, Any]]:
+    settings = get_settings()
+    min_similarity = float(settings.vector_min_similarity)
     query_vec = await embed_text(query, task_type="RETRIEVAL_QUERY")
     if query_vec is not None:
         vec_lit = "[" + ",".join(f"{float(v):.6f}" for v in query_vec) + "]"
-        rows = await asyncio.to_thread(_vector_search_sync, vec_lit, lang, top_k)
-        if rows:
-            return rows
+        rows = await asyncio.to_thread(_vector_search_sync, vec_lit, lang, top_k, min_similarity)
+        filtered = [r for r in rows if float(r.get("score") or 0.0) >= min_similarity]
+        if filtered:
+            return filtered
 
     lowered = query.lower()
     phrases = [ph for ph in _DOMAIN_PHRASES if ph in lowered][:4]

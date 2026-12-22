@@ -45,6 +45,7 @@ import styles from "./counter-order.module.css";
 import { FoodImage } from "../../../components/ui/FoodImage";
 import { posUnavailableReason } from "../../../lib/pos-availability";
 import { matchesBilingualSearch, normalizeForBilingualSearch, pickLocalized } from "../../../lib/bilingual";
+import { classifyPosProductCategory, roundCashTotal } from "../../../lib/counter-payment-utils";
 import i18n from "../../../i18n";
 
 interface CounterOrderModalProps {
@@ -117,6 +118,8 @@ const CounterProductCard = memo(function CounterProductCard({ product, storeReas
   </button>;
 });
 
+const MAX_ITEM_QTY = 99;
+
 export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
   open,
   onClose,
@@ -124,7 +127,8 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
   onSuccess,
   existingOrderCount = 0,
 }) => {
-  const { t } = useTranslation();
+  const { t, i18n: uiI18n } = useTranslation();
+  const lang = uiI18n.resolvedLanguage || uiI18n.language || "vi";
   const { user } = useAuth();
   const { currentStore, storeOpenState } = useOrders();
   const effectiveStoreId = Number(user?.storeId || currentStore?.id || 0);
@@ -143,6 +147,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isCashCollected, setIsCashCollected] = useState<boolean>(true);
   const [cashTenderedInput, setCashTenderedInput] = useState<number>(0);
+  const [cashInputDirty, setCashInputDirty] = useState<boolean>(false);
   const [loyaltyKind, setLoyaltyKind] = useState<CounterLoyaltyLookupKind>('PHONE');
   const [loyaltyInput, setLoyaltyInput] = useState('');
   const [loyalty, setLoyalty] = useState<{ loyaltySubject: string; maskedAccount?: string; mode: 'TYPED' | 'QR' } | null>(null);
@@ -221,38 +226,12 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
         // Single products from backend
         if (rawProducts.length > 0) {
           rawProducts.forEach((p: any) => {
-            let category: PosProduct["category"] = "CHICKEN";
-            const nameLower = `${normalizeForBilingualSearch(p.name)} ${normalizeForBilingualSearch(p.nameI18n?.vi)} ${normalizeForBilingualSearch(p.nameI18n?.en)}`;
-            const catNameLower = `${normalizeForBilingualSearch(p.categoryName)} ${normalizeForBilingualSearch(p.categoryNameI18n?.vi)} ${normalizeForBilingualSearch(p.categoryNameI18n?.en)}`;
-
-            if (
-              p.categoryId === 2 ||
-              catNameLower.includes("burger") ||
-              catNameLower.includes("com") ||
-              catNameLower.includes("rice") ||
-              nameLower.includes("burger") ||
-              nameLower.includes("com") ||
-              nameLower.includes("rice")
-            ) {
-              category = "BURGER_RICE";
-            } else if (
-              p.categoryId === 4 ||
-              p.categoryId === 5 ||
-              catNameLower.includes("nuoc") ||
-              catNameLower.includes("drink") ||
-              catNameLower.includes("trang mieng") ||
-              catNameLower.includes("dessert") ||
-              catNameLower.includes("side") ||
-              nameLower.includes("tra") ||
-              nameLower.includes("tea") ||
-              nameLower.includes("nuoc") ||
-              nameLower.includes("khoai tay") ||
-              nameLower.includes("fries")
-            ) {
-              category = "DESSERT_DRINK";
-            } else if (p.categoryId === 1 || catNameLower.includes("ga") || catNameLower.includes("chicken")) {
-              category = "CHICKEN";
-            }
+            const category = classifyPosProductCategory({
+              categoryId: p.categoryId,
+              categoryType: p.categoryType,
+              categoryNameNormalized: `${normalizeForBilingualSearch(p.categoryName)} ${normalizeForBilingualSearch(p.categoryNameI18n?.vi)} ${normalizeForBilingualSearch(p.categoryNameI18n?.en)}`.trim(),
+              nameNormalized: `${normalizeForBilingualSearch(p.name)} ${normalizeForBilingualSearch(p.nameI18n?.vi)} ${normalizeForBilingualSearch(p.nameI18n?.en)}`.trim(),
+            });
 
             convertedProducts.push({
               id: String(p.id),
@@ -344,6 +323,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
       setPaymentMethod(restored?.paymentMethod ?? "CASH");
       setIsCashCollected(restored?.isCashCollected ?? true);
       setCashTenderedInput(restored?.cashTenderedInput ?? 0);
+      setCashInputDirty(Boolean(restored && restored.cashTenderedInput > 0));
       setIsSubmitting(false);
       setLoyaltyInput(tabDraft?.loyaltyInput ?? '');
       setLoyaltyKind(tabDraft?.loyaltyKind ?? 'PHONE');
@@ -420,6 +400,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
     optionsSummary: string,
     quantity: number,
   ) => {
+    const safeQty = Math.min(MAX_ITEM_QTY, Math.max(1, quantity));
     const extraPriceTotal = options.reduce((sum, opt) => sum + opt.extraPrice, 0);
     const unitPrice = product.price + extraPriceTotal;
     const cartItemId = `${product.id}-${options.map((o) => o.choiceId).sort().join("-") || "standard"}`;
@@ -428,7 +409,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
       const existingIdx = prev.findIndex((item) => item.id === cartItemId);
       if (existingIdx > -1) {
         const next = [...prev];
-        const newQty = next[existingIdx].quantity + quantity;
+        const newQty = Math.min(MAX_ITEM_QTY, next[existingIdx].quantity + safeQty);
         next[existingIdx] = {
           ...next[existingIdx],
           quantity: newQty,
@@ -443,10 +424,10 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
           productId: product.id,
           name: product.name,
           unitPrice,
-          quantity,
+          quantity: safeQty,
           options,
           optionsSummary,
-          lineTotal: unitPrice * quantity,
+          lineTotal: unitPrice * safeQty,
           image: product.image,
         },
       ];
@@ -519,7 +500,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
       prev
         .map((item) => {
           if (item.id !== cartItemId) return item;
-          const nextQty = item.quantity + delta;
+          const nextQty = Math.min(MAX_ITEM_QTY, item.quantity + delta);
           if (nextQty <= 0) return null;
           return {
             ...item,
@@ -590,13 +571,24 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
   const pointsDiscount = Math.max(0, Number(activeQuote?.pointsAmount ?? 0));
   const maxRedeemablePoints = Math.max(0, Number(activeQuote?.maxRedeemablePoints ?? 0));
   const hasDiscount = voucherDiscount > 0 || tierDiscount > 0 || pointsDiscount > 0;
-  const roundedCashDue = Math.round(totalAmount / 1000) * 1000;
-  const effectiveCashTendered = cashTenderedInput >= roundedCashDue ? cashTenderedInput : roundedCashDue;
+  const roundedCashDue = roundCashTotal(totalAmount);
+  const isCashShort =
+    !noPayment &&
+    paymentMethod === "CASH" &&
+    isCashCollected &&
+    roundedCashDue > 0 &&
+    cashTenderedInput < roundedCashDue;
+  const effectiveCashTendered = cashTenderedInput;
   const effectiveCashChange = Math.max(0, effectiveCashTendered - roundedCashDue);
 
   useEffect(() => {
-    setCashTenderedInput((prev) => (prev < roundedCashDue ? roundedCashDue : prev));
-  }, [roundedCashDue]);
+    if (roundedCashDue <= 0) {
+      setCashTenderedInput(0);
+      setCashInputDirty(false);
+    } else if (!cashInputDirty) {
+      setCashTenderedInput(roundedCashDue);
+    }
+  }, [roundedCashDue, cashInputDirty]);
 
   useEffect(() => {
     if (!open) return;
@@ -765,6 +757,14 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
   // Submit order handler
   const handleSubmit = async () => {
     if (cartItems.length === 0 || submissionInFlight.current || !storeOpenState.isOpen) return;
+    if (!retryableAttempt && isCashShort) {
+      message.error(
+        `${t("business:counterPayment.insufficientCashLabel")} ${t("business:counterPayment.shortAmount", {
+          amount: formatVnd(roundedCashDue - cashTenderedInput),
+        })}`,
+      );
+      return;
+    }
 
     submissionInFlight.current = true;
     setIsSubmitting(true);
@@ -882,7 +882,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
       }
     } catch (err: any) {
       message.error(t("business:staffactions.counterCreateFailed", {
-        detail: err?.response?.data?.message || err?.message || t("business:staffactions.unableToCreateOrder"),
+        detail: getErrorMessage(err),
       }));
     } finally {
       submissionInFlight.current = false;
@@ -952,7 +952,11 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
               <span>{t('business:counterPos.windowTitle')}</span>
             </div>
             <span className={styles.posSubtitle}>
-              {currentStore?.name || user?.storeName || t("business:stafforderspage.branchFallback", { id: user?.storeId || 1 })}
+              {pickLocalized(currentStore?.nameI18n, currentStore?.name, lang) ||
+                user?.storeName ||
+                (effectiveStoreId > 0
+                  ? t("business:stafforderspage.branchFallback", { id: effectiveStoreId })
+                  : t("business:posUi.noBranch"))}
               {currentStore?.address ? ` · ${currentStore.address}` : ''}
             </span>
           </div>
@@ -1172,6 +1176,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
                         <button
                           type="button"
                           className={styles.qtyBtn}
+                          disabled={item.quantity >= MAX_ITEM_QTY}
                           onClick={() => handleUpdateQty(item.id, 1)}
                           title={t("business:counterPos.increaseOne")}
                         >
@@ -1247,26 +1252,47 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
                     />
                     {t("business:counterPos.confirmCashAtCounter")}
                   </label>
-                  {isCashCollected && totalAmount > 0 && (
+                  {isCashCollected && roundedCashDue > 0 && (
                     <div className={styles.cashDetails}>
                       <label className={styles.cashAmountRow}>
                         <span>{t("business:counterPos.cashTenderedLabel")}</span>
-                        <input type="number" min={totalAmount} step={1000}
-                          value={cashTenderedInput || totalAmount}
-                          onChange={(event) => setCashTenderedInput(Number(event.target.value) || 0)} />
+                        <input
+                          type="number"
+                          min={roundedCashDue}
+                          step={1000}
+                          value={cashTenderedInput > 0 ? cashTenderedInput : ""}
+                          placeholder={String(roundedCashDue)}
+                          onChange={(event) => {
+                            setCashInputDirty(true);
+                            const raw = event.target.value;
+                            setCashTenderedInput(raw === "" ? 0 : Math.max(0, Number(raw) || 0));
+                          }}
+                        />
                       </label>
                       <div className={styles.cashPresetRow}>
-                        {[totalAmount, 100000, 200000, 500000]
-                          .filter((value, index, values) => value >= totalAmount && values.indexOf(value) === index)
+                        {[roundedCashDue, 100000, 200000, 500000]
+                          .filter((value, index, values) => value >= roundedCashDue && values.indexOf(value) === index)
                           .map(preset => (
                             <button key={preset} type="button"
                               className={`${styles.cashPresetBtn} ${effectiveCashTendered === preset ? styles.cashPresetBtnActive : ''}`}
-                              onClick={() => setCashTenderedInput(preset)}>
-                              {preset === totalAmount ? t("business:counterPos.exactCash") : formatVnd(preset)}
+                              onClick={() => {
+                                setCashInputDirty(true);
+                                setCashTenderedInput(preset);
+                              }}>
+                              {preset === roundedCashDue ? t("business:counterPos.exactCash") : formatVnd(preset)}
                             </button>
                           ))}
                       </div>
-                      {effectiveCashChange > 0 && (
+                      {isCashShort ? (
+                        <div role="alert" className={styles.loyaltyWarning}>
+                          {t("business:counterPayment.insufficientCashLabel")}{" "}
+                          <strong>
+                            {t("business:counterPayment.shortAmount", {
+                              amount: formatVnd(roundedCashDue - cashTenderedInput),
+                            })}
+                          </strong>
+                        </div>
+                      ) : effectiveCashChange > 0 && (
                         <div className={styles.cashChangeRow}>
                           <span>{t("business:counterPos.cashChangeLabel")}</span>
                           <strong>{formatVnd(effectiveCashChange)}</strong>
@@ -1403,6 +1429,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
               {step === 2 && <input
                 type="text"
                 className={styles.noteInput}
+                maxLength={1000}
                 aria-label={t('business:counterPos.orderNotePlaceholder')}
                 placeholder={t('business:counterPos.orderNotePlaceholder')}
                 value={orderNote}
@@ -1468,7 +1495,7 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
           </button>}
           {step === 4 && <button type="button"
             disabled={cartItems.length === 0 || isSubmitting || !storeOpenState.isOpen
-              || (!retryableAttempt && (!activeQuote || quoteBusy || !!quoteError))}
+              || (!retryableAttempt && (!activeQuote || quoteBusy || !!quoteError || isCashShort))}
             className={styles.submitOrderBtn} onClick={handleSubmit}>
             {!storeOpenState.isOpen ? <><Lock size={16} />{t('business:storeStatus.closedNowChip')}</>
               : isSubmitting ? <><Loader2 size={18} className="animate-spin" />{t('business:counterPos.creating')}</>
@@ -1567,7 +1594,8 @@ export const CounterOrderModal: React.FC<CounterOrderModalProps> = ({
                     <button
                       type="button"
                       className={styles.qtyBtn}
-                      onClick={() => setCustomizingQty((q) => q + 1)}
+                      disabled={customizingQty >= MAX_ITEM_QTY}
+                      onClick={() => setCustomizingQty((q) => Math.min(MAX_ITEM_QTY, q + 1))}
                     >
                       <Plus size={14} />
                     </button>

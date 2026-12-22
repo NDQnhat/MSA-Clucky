@@ -27,10 +27,18 @@ public class BranchChallengeRateLimitFilter implements WebFilter {
             Long.class);
     private final ReactiveStringRedisTemplate redis;
     private final ObjectMapper mapper;
+    private final TrustedProxyResolver trustedProxies;
 
     public BranchChallengeRateLimitFilter(ReactiveStringRedisTemplate redis, ObjectMapper mapper) {
+        this(redis, mapper, TrustedProxyResolver.DEFAULT_CIDRS);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public BranchChallengeRateLimitFilter(ReactiveStringRedisTemplate redis, ObjectMapper mapper,
+            @org.springframework.beans.factory.annotation.Value("${clucky.security.trusted-proxy-cidrs:127.0.0.1/32,::1/128}") List<String> trustedProxyCidrs) {
         this.redis = redis;
         this.mapper = mapper;
+        this.trustedProxies = new TrustedProxyResolver(trustedProxyCidrs);
     }
 
     @Override
@@ -41,20 +49,10 @@ public class BranchChallengeRateLimitFilter implements WebFilter {
         boolean finish = "/api/auth/branch/finish".equals(path);
         if (!challenge && !finish) return chain.filter(exchange);
 
-        // Use trusted Nginx-overwritten X-Real-IP when present (same policy as BrowserSessionConfig),
-        // falling back to connected peer address so all branches do not share one loopback bucket.
-        String caller = null;
-        String realIp = exchange.getRequest().getHeaders().getFirst("X-Real-IP");
-        if (realIp != null) {
-            String normalized = realIp.trim();
-            if (normalized.length() <= 45 && normalized.matches("[0-9A-Fa-f:.]+")) {
-                caller = normalized;
-            }
-        }
-        if (caller == null) {
-            var address = exchange.getRequest().getRemoteAddress();
-            caller = address == null || address.getAddress() == null
-                    ? "unknown" : address.getAddress().getHostAddress();
+        // Trust X-Real-IP only when the TCP peer matches clucky.security.trusted-proxy-cidrs.
+        String caller = trustedProxies.resolveClientIp(exchange.getRequest());
+        if (caller == null || caller.isBlank()) {
+            caller = "unknown";
         }
         String key = "rate-limit:branch-http:" + (challenge ? "issue:" : "finish:") + caller;
         long max = challenge ? 30 : 60;

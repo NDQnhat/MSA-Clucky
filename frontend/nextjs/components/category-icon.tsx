@@ -17,7 +17,6 @@ export const categoryIconMap: Record<number, CategoryKey> = {
   0: 'all',
   1: 'chicken',
   2: 'burger',
-  3: 'combo',
   4: 'sides',
   5: 'drinks',
 };
@@ -29,11 +28,16 @@ const categoryNameMap: Record<string, CategoryKey> = {
   'gà rán': 'chicken',
   'burger': 'burger',
   'combo': 'combo',
+  'combos': 'combo',
   'sides': 'sides',
   'món phụ': 'sides',
   'drinks': 'drinks',
   'đồ uống': 'drinks',
 };
+
+function stripAccents(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
+}
 
 export const CategoryIcon: React.FC<CategoryIconProps> = ({
   name,
@@ -50,15 +54,28 @@ export const CategoryIcon: React.FC<CategoryIconProps> = ({
   const t = useTranslations("menu");
   let resolvedKey: CategoryKey = 'all';
   const numId = typeof id === 'number' ? id : typeof categoryId === 'number' ? categoryId : Number(id);
-  if (!isNaN(numId) && categoryIconMap[numId]) {
-    resolvedKey = categoryIconMap[numId];
-  } else if (name) {
-    const normalized = String(name).trim().toLowerCase();
+  const normalized = name ? String(name).trim().toLowerCase() : '';
+  const ascii = normalized ? stripAccents(normalized) : '';
+  if (numId === 0) {
+    resolvedKey = 'all';
+  } else if (normalized) {
     if (categoryNameMap[normalized]) {
       resolvedKey = categoryNameMap[normalized];
-    } else if ((['all', 'chicken', 'burger', 'combo', 'sides', 'drinks'] as CategoryKey[]).includes(name as CategoryKey)) {
-      resolvedKey = name as CategoryKey;
+    } else if (ascii.includes('combo')) {
+      resolvedKey = 'combo';
+    } else if (ascii.includes('burger')) {
+      resolvedKey = 'burger';
+    } else if (ascii.includes('chicken') || /\bga\b/.test(ascii)) {
+      resolvedKey = 'chicken';
+    } else if (ascii.includes('drink') || ascii.includes('nuoc') || ascii.includes('uong')) {
+      resolvedKey = 'drinks';
+    } else if (ascii.includes('side') || /\bphu\b/.test(ascii)) {
+      resolvedKey = 'sides';
+    } else if (!Number.isNaN(numId) && categoryIconMap[numId]) {
+      resolvedKey = categoryIconMap[numId];
     }
+  } else if (!Number.isNaN(numId) && categoryIconMap[numId]) {
+    resolvedKey = categoryIconMap[numId];
   }
 
   let defaultFilter = 'drop-shadow(0 2px 4px rgba(22, 16, 13, 0.08))';

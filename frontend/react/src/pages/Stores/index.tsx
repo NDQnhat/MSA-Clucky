@@ -201,7 +201,7 @@ export const StoresPage: React.FC = () => {
           : newStatus === 'CLOSED_TEMP'
             ? t("business:stores.temporarilyClosed")
             : t("business:stores.inactive");
-      message.success(t("business:stores.changedStoreTo", { value1: store.name, value2: label }));
+      message.success(t("business:stores.changedStoreTo", { value1: pickLocalized(store.nameI18n, store.name, lang), value2: label }));
       return true;
     } catch (err) {
       message.error(getErrorMessage(err));
@@ -284,7 +284,7 @@ export const StoresPage: React.FC = () => {
       render: (manager) => (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
           <UserOutlined style={{ color: '#C9A227' }} />
-          <span style={{ fontWeight: 600, color: '#16100D' }}>{manager || t('errors:NOT_IMPLEMENTED')}</span>
+          <span style={{ fontWeight: 600, color: '#16100D' }}>{manager || t('admin:ui.unassignedManager')}</span>
         </div>
       ),
     },
@@ -363,7 +363,7 @@ export const StoresPage: React.FC = () => {
           } catch (failure) { setDeactivationError(getErrorMessage(failure)); await fetchStores(); }
           finally { mutationLock.current = false; setSaving(false); }
         }}>
-        <div className="stores-confirm-store"><ShopOutlined /><div><strong>{deactivation?.name}</strong><p className="stores-note">{deactivation?.address}</p></div></div>
+        <div className="stores-confirm-store"><ShopOutlined /><div><strong>{deactivation ? pickLocalized(deactivation.nameI18n, deactivation.name, lang) : ''}</strong><p className="stores-note">{deactivation?.address}</p></div></div>
         <p>{t("admin:ui.theBranchBecomesInactiveAndStopsAcceptingNew")}</p>
         {deactivationError && <Alert type="error" showIcon title={deactivationError} description={t("admin:ui.ifTheVersionHasChangedCloseTheDialog")} />}
       </Modal>
@@ -455,7 +455,7 @@ export const StoresPage: React.FC = () => {
 
       {/* Create / Edit Store Modal */}
       <AdminModal className={isAdmin ? 'stores-modal' : undefined} centered={isAdmin} styles={isAdmin ? {} : undefined} maskClosable={isAdmin ? false : undefined}
-        open={Boolean(locationStore)} confirmLoading={savingLocation} onCancel={() => { if (!savingLocation) setLocationStore(null); }} title={t('maps:viewLocation')} subtitle={locationStore?.name} width={isAdmin ? 880 : 740}
+        open={Boolean(locationStore)} confirmLoading={savingLocation} onCancel={() => { if (!savingLocation) setLocationStore(null); }} title={t('maps:viewLocation')} subtitle={locationStore ? pickLocalized(locationStore.nameI18n, locationStore.name, lang) : undefined} width={isAdmin ? 880 : 740}
         okText={isAdmin ? t("admin:ui.saveLocation") : undefined}
         onOk={async () => {
           if (!locationStore || locationLock.current) return;
@@ -577,7 +577,7 @@ export const StoresPage: React.FC = () => {
             <Form.Item name="managerId" label={t("business:stores.assignAStoreManager")}>
               <Select
                 disabled
-                title={t('errors:NOT_IMPLEMENTED')}
+                title={t('admin:ui.manageAccountActivationRecoveryAndLockingUnderBranch')}
                 placeholder={t("business:stores.chooseTheResponsibleManager")}
                 style={{ height: 40 }}
                 options={[]}

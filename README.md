@@ -75,17 +75,18 @@ Hai ứng dụng **Customer** và **Admin** kết nối với các dịch vụ n
 | `shipping-service` | Phí giao hàng, bản ghi vận chuyển và tích hợp giao nhận |
 | `notification-service` | Thông báo ứng dụng và email |
 | `review-report-service` | Đánh giá khách hàng và báo cáo thống kê |
-| `audit-service` | API và dữ liệu nhật ký quản trị; luồng ghi nhận sự kiện đang hoàn thiện |
+| `audit-service` | API và dữ liệu nhật ký quản trị |
+| `ai-assistant-service` | Trợ lý AI (Python FastAPI + RAG pgvector) |
 | `config-server` | Cấu hình tập trung cho các service |
 | `discovery-server` | Eureka Service Discovery |
 
 ### Hạ tầng và nguyên tắc thiết kế
 
-- **PostgreSQL 16:** Các service sở hữu dữ liệu theo schema riêng trên hạ tầng PostgreSQL dùng chung; không truy vấn/join trực tiếp qua schema của service khác.
-- **Redis 7:** Hỗ trợ giỏ hàng, cache và dữ liệu tạm theo từng nghiệp vụ.
+- **PostgreSQL 16 (pgvector):** Các service sở hữu dữ liệu theo schema riêng trên hạ tầng PostgreSQL dùng chung; không truy vấn/join trực tiếp qua schema của service khác.
+- **Redis 7:** Hỗ trợ giỏ hàng, thu hồi phiên, rate limit, cache và lịch sử hội thoại AI.
 - **Apache Kafka 3.9:** Truyền sự kiện giữa các service, giảm phụ thuộc trực tiếp trong các quy trình bất đồng bộ.
 - **Docker Compose:** Khởi tạo hạ tầng, backend và frontend theo thứ tự phụ thuộc, kèm healthcheck và volume lưu trữ.
-- **Tích hợp tùy cấu hình:** Firebase/Google, SePay, Mapbox và Cloudinary.
+- **Tích hợp tùy cấu hình:** Firebase/Google, SePay, Mapbox, Cloudinary và Gemini/LLM.
 
 Mã nguồn kiến trúc và tài liệu phân tích được lưu trong [`architechture/`](architechture/). Sơ đồ ở trên được cung cấp dưới định dạng **Draw.io (`.drawio`)** để các thành viên chỉnh sửa; có thể tạo lại các tài nguyên đồ họa bằng [`scripts/generate-readme-architecture.py`](scripts/generate-readme-architecture.py) (yêu cầu Python và Pillow).
 
@@ -95,11 +96,11 @@ Mã nguồn kiến trúc và tài liệu phân tích được lưu trong [`archi
 | --- | --- |
 | Giao diện khách hàng | Next.js 15, React 19, TypeScript |
 | Giao diện vận hành | React 19, Vite 6, Ant Design, TypeScript |
-| Backend | Java 21, Spring Boot 3.4, Spring Cloud 2024, Spring Security |
+| Backend | Java 21, Spring Boot 3.4, Spring Cloud 2024, Spring Security, Python 3.12 (FastAPI) |
 | Xác thực và phân quyền | JWT, RBAC, Firebase Authentication |
-| Dữ liệu và sự kiện | PostgreSQL 16, Redis 7, Apache Kafka 3.9 |
+| Dữ liệu và sự kiện | PostgreSQL 16 (pgvector), Redis 7, Apache Kafka 3.9 |
 | Hạ tầng | Docker, Docker Compose, Config Server, Eureka, API Gateway |
-| Kiểm thử và CI/CD | Gradle, npm, Playwright, GitHub Actions |
+| Kiểm thử và CI/CD | Gradle, npm, unittest, Playwright, GitHub Actions |
 
 ## Yêu cầu hệ thống
 
@@ -110,15 +111,15 @@ Mã nguồn kiến trúc và tài liệu phân tích được lưu trong [`archi
 - Một **dự án Firebase** đã bật phương thức đăng nhập Google, có domain `localhost` trong danh sách được phép và có tệp Service Account JSON.
 - Tài nguyên RAM, CPU và dung lượng đĩa phù hợp để build và chạy đồng thời các container backend, frontend và hạ tầng.
 
-Với cách chạy bằng Docker, **không cần cài riêng Java hoặc Node.js trên máy chủ**. Nếu muốn phát triển từng ứng dụng trực tiếp trên máy, cần **JDK 21**, **Node.js 22** và npm; backend sử dụng Gradle Wrapper có sẵn trong dự án.
+Với cách chạy bằng Docker, **không cần cài riêng Java hoặc Node.js trên máy chủ**. Nếu muốn phát triển từng ứng dụng trực tiếp trên máy, cần **JDK 21**, **Node.js 22**, **Python 3.12** và npm; backend Java sử dụng Gradle Wrapper có sẵn trong dự án.
 
 ## Hướng dẫn cài đặt và chạy
 
 ### Bước 1 — Lấy mã nguồn
 
 ```bash
-git clone https://github.com/lethinh26/Clucky.git
-cd Clucky
+git clone https://github.com/NDQnhat/MSA-Clucky.git
+cd MSA-Clucky
 ```
 
 ### Bước 2 — Cấu hình Firebase
@@ -182,7 +183,7 @@ Lệnh quản lý thường dùng (thực thi tại thư mục gốc):
 .\start-docker.ps1 stop
 ```
 
-Môi trường Docker local hiện khai báo **18 container** gồm hạ tầng, 12 ứng dụng Java, 2 frontend và Kafka UI. Các volume cục bộ được đặt tên riêng để hạn chế ảnh hưởng đến những môi trường Compose khác.
+Môi trường Docker local hiện khai báo **19 container** gồm hạ tầng, 12 ứng dụng Java, `ai-assistant-service`, 2 frontend và Kafka UI. Các volume cục bộ được đặt tên riêng để hạn chế ảnh hưởng đến những môi trường Compose khác.
 
 ### Cấu hình tích hợp tùy chọn
 
@@ -215,23 +216,21 @@ npm ci
 npm run dev
 ```
 
-Để chạy kiểm tra theo từng phần, sử dụng `npm run lint`, `npm test`, `npm run build` trong thư mục frontend; backend có `backend/gradlew` (Windows: `backend/gradlew.bat`) để chạy các Gradle task. Bộ kiểm thử giao diện Playwright được đặt trong `frontend/nextjs` và chạy bằng `npm run test:ui` sau khi chuẩn bị môi trường kiểm thử.
+Để chạy kiểm tra theo từng phần, sử dụng `npm run lint`, `npm test`, `npm run build` trong thư mục frontend; backend Java có `backend/gradlew` (Windows: `backend/gradlew.bat`), còn `backend/ai-assistant-service` dùng `python3 -m unittest discover -s tests -v`. Bộ kiểm thử giao diện Playwright được đặt trong `frontend/nextjs` và chạy bằng `npm run test:ui` sau khi chuẩn bị môi trường kiểm thử.
 
 ## Cấu trúc thư mục
 
 ```text
-Clucky/
-├── architechture/       # Tài liệu thiết kế, sơ đồ, đặc tả và backlog
-├── backend/             # 12 module Java: gateway, config, discovery, 9 service
+MSA-Clucky/
+├── architechture/       # Tài liệu thiết kế, sơ đồ, đặc tả, asset và backlog
+├── backend/             # 12 module Java + Python ai-assistant-service
 ├── config-repo/         # Cấu hình dùng cho Spring Cloud Config
 ├── contracts/           # Các hợp đồng giao tiếp/dữ liệu
-├── deploy/              # Dockerfile và Compose triển khai
-├── docs/assets/         # GIF, PNG và sơ đồ Draw.io dùng trong README
+├── deploy/              # Dockerfile, Compose và script triển khai
 ├── frontend/
 │   ├── nextjs/         # Website khách hàng
 │   └── react/          # Giao diện nhân viên, quản lý và quản trị
 ├── scripts/             # Công cụ và script hỗ trợ
-├── start/               # Tài nguyên khởi động dự án
 ├── compose.local.yml    # Cấu hình Compose bổ sung cho môi trường local
 ├── start-docker.ps1     # Script chạy Docker trên Windows
 └── README.md
@@ -244,7 +243,7 @@ Clucky/
 - [Thiết kế kiến trúc hệ thống](architechture/docs/Kiến%20trúc%20hệ%20thống.md) và [các sơ đồ nghiệp vụ](architechture/diagrams/).
 - [Đặc tả yêu cầu phần mềm (SRS)](architechture/docs/SRS.md), [Backlog](architechture/docs/backlog.md) và [Quy chuẩn thương hiệu](architechture/docs/Brand_Guidelines.md).
 - [Hướng dẫn khởi động chi tiết](START.md) và [triển khai backend/VPS](deploy/backend/README.md).
-- [Quy trình CI/CD trên GitHub Actions](.github/workflows/frontend-ci.yml): kiểm tra backend, frontend và Playwright cho pull request; đóng gói, triển khai từ nhánh `main` theo workflow.
+- [Quy trình CI/CD trên GitHub Actions](.github/workflows/frontend-ci.yml): kiểm tra backend Java, AI Assistant (Python), frontend và Playwright cho pull request & push lên `main`; đóng gói, triển khai từ nhánh `main` theo workflow.
 
 ## Người đóng góp
 

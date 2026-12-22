@@ -1209,7 +1209,18 @@
     "confirmUnlocking": "Confirm unlocking",
     "accountStatusChangedButTheUpdatedDataCould": "Account status changed, but the updated data could not be loaded: {{value1}}",
     "allLoginSessionsForThisAccountWillBe": "All login sessions for this account will be revoked.",
-    "thisChangeOnlyAffectsTheSelectedAccountUnlocking": "This change only affects the selected account. Unlocking does not replace activation or automatically reopen branch sales."
+    "thisChangeOnlyAffectsTheSelectedAccountUnlocking": "This change only affects the selected account. Unlocking does not replace activation or automatically reopen branch sales.",
+    "refundRequestsForBranch": "Refund requests for this branch",
+    "unassignedManager": "Unassigned",
+    "ordersTruncatedWarning": "Showing the first {{count}} orders. Use date or status filters to view older orders.",
+    "refundLoadError": "Could not load refund requests: {{detail}}",
+    "receiptsLoadErrorExport": "Could not load counter receipts for Excel export: {{detail}}",
+    "receiptLoadError": "Could not load counter receipt: {{detail}}",
+    "itemReportLoadError": "Could not load item revenue report: {{detail}}",
+    "inventoryAlertsLoadError": "Could not load inventory alerts: {{detail}}",
+    "reviewSummaryLoadError": "Could not load review summary: {{detail}}",
+    "receiptTrackError": "Could not record receipt print count: {{detail}}",
+    "selectStoreFirst": "Please select a branch to view the cash ledger and bank transactions."
   },
   "system": {
     "notConnected": "Not connected to backend system",

@@ -31,7 +31,8 @@ public class CounterLoyaltyService {
     private final LoyaltyService loyalty;
     private final LiveLoyaltySessionService sessions;
     private final AccessGuard access;
-    private final JwtSettings security;
+    private final String contactHmacKey;
+    private final String previousContactHmacKey;
     private final VoucherAuditOutbox audit;
     private final InternalServiceCredential credential;
     private final RestClient identity;
@@ -56,23 +57,38 @@ public class CounterLoyaltyService {
             @LoadBalanced RestClient.Builder builder,
             @Value("${clucky.identity.service-url:http://identity-service}") String identityUrl,
             VoucherAuditOutbox audit) {
+        this(jdbc, loyalty, sessions, access, security, credential, builder, identityUrl, audit, "", "");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CounterLoyaltyService(JdbcTemplate jdbc, LoyaltyService loyalty, LiveLoyaltySessionService sessions,
+            AccessGuard access, JwtSettings security, InternalServiceCredential credential,
+            @LoadBalanced RestClient.Builder builder,
+            @Value("${clucky.identity.service-url:http://identity-service}") String identityUrl,
+            VoucherAuditOutbox audit,
+            @Value("${clucky.security.loyalty-contact-hmac-key:}") String contactHmacKey,
+            @Value("${clucky.security.loyalty-contact-hmac-key-previous:}") String previousContactHmacKey) {
         this.jdbc = jdbc; this.loyalty = loyalty; this.sessions = sessions;
-        this.access = access; this.security = security;
+        this.access = access;
+        this.contactHmacKey = (contactHmacKey != null && !contactHmacKey.isBlank())
+                ? contactHmacKey : security.secret();
+        this.previousContactHmacKey = (previousContactHmacKey != null && !previousContactHmacKey.isBlank())
+                ? previousContactHmacKey : null;
         this.credential = credential; this.identity = builder.build(); this.identityUrl = identityUrl;
         this.audit = audit;
     }
 
     public String phoneKey(String input) {
         String phone = normalizePhone(input);
-        return keyedContact("clucky:loyalty:phone-key:v1:", phone);
+        return keyedContact(contactHmacKey, "clucky:loyalty:phone-key:v1:", phone);
     }
     public String emailKey(String input) {
-        return keyedContact("clucky:loyalty:email-key:v1:", input.strip().toLowerCase(java.util.Locale.ROOT));
+        return keyedContact(contactHmacKey, "clucky:loyalty:email-key:v1:", input.strip().toLowerCase(java.util.Locale.ROOT));
     }
-    private String keyedContact(String prefix, String normalized) {
+    private String keyedContact(String secret, String prefix, String normalized) {
         try {
             Mac hmac = Mac.getInstance("HmacSHA256");
-            hmac.init(new SecretKeySpec(security.secret().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            hmac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
             return HexFormat.of().formatHex(hmac.doFinal((prefix + normalized).getBytes(StandardCharsets.UTF_8)));
         } catch (java.security.GeneralSecurityException failure) {
             throw new IllegalStateException("Phone key derivation unavailable");
@@ -96,20 +112,28 @@ public class CounterLoyaltyService {
             return new Lookup(code.loyaltySubject(), false, code.maskedAccount());
         }
         if ("PHONE".equals(kind)) {
-            String key = phoneKey(value);
+            String normalizedPhone = normalizePhone(value);
+            String key = phoneKey(normalizedPhone);
             List<Long> users = jdbc.queryForList(
                     "SELECT customer_id FROM promotion_service.loyalty_verified_phones WHERE phone_key=?",
                     Long.class, key);
+            if (users.isEmpty() && previousContactHmacKey != null) {
+                String legacyKey = keyedContact(previousContactHmacKey, "clucky:loyalty:phone-key:v1:", normalizedPhone);
+                users = jdbc.queryForList(
+                        "SELECT customer_id FROM promotion_service.loyalty_verified_phones WHERE phone_key=?",
+                        Long.class, legacyKey);
+            }
             String ref = users.isEmpty()
                     ? sessions.subject("PHONE", null, key, null, null, Duration.ofMinutes(5))
                     : sessions.subject("CUSTOMER", users.getFirst(), null, null, null, Duration.ofMinutes(5));
-            return new Lookup(ref, false, "••••" + normalizePhone(value).substring(8));
+            return new Lookup(ref, false, "••••" + normalizedPhone.substring(8));
         }
         if ("EMAIL".equals(kind)) {
             if (value == null || !value.strip().matches("(?i)^[a-z0-9._%+\\-]{1,64}@[a-z0-9.\\-]{1,190}\\.[a-z]{2,}$"))
                 throw new BadRequestException("Invalid email");
             record VerifiedEmail(long customerId) {}
             String normalized = value.strip().toLowerCase(java.util.Locale.ROOT);
+            String maskedEmail = "••••" + normalized.substring(normalized.indexOf('@'));
             try {
                 VerifiedEmail email = identity.post()
                         .uri(identityUrl + "/internal/identity/verified-email/resolve")
@@ -118,11 +142,11 @@ public class CounterLoyaltyService {
                 if (email == null || email.customerId() <= 0)
                     throw new ConflictException("Verified contact unavailable");
                 return new Lookup(sessions.subject("CUSTOMER", email.customerId(), null, null, null,
-                        Duration.ofMinutes(5)), false, "••••" + Math.floorMod(email.customerId(),10000));
+                        Duration.ofMinutes(5)), false, maskedEmail);
             } catch (org.springframework.web.client.HttpClientErrorException.NotFound absent) {
                 String key = emailKey(normalized);
                 return new Lookup(sessions.subject("EMAIL", null, key, null, null,
-                        Duration.ofMinutes(5)), false, "••••" + normalized.substring(normalized.indexOf('@')));
+                        Duration.ofMinutes(5)), false, maskedEmail);
             }
         }
         throw new BadRequestException("Invalid lookup type");

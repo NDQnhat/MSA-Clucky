@@ -133,10 +133,13 @@ public class OrderService {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Danh sách món không được để trống");
         List<CartItemDto> items = new ArrayList<>();
         for (CounterOrderItemRequest item : request.items()) {
+            if (item.quantity() == null || item.quantity() < 1 || item.quantity() > CartService.MAX_ITEM_QUANTITY) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "Số lượng món phải từ 1 đến " + CartService.MAX_ITEM_QUANTITY);
+            }
             CartItemDto dto = new CartItemDto();
             dto.setProductId(item.productId());
             dto.setComboId(item.comboId());
-            dto.setQuantity(item.quantity() != null && item.quantity() > 0 ? item.quantity() : 1);
+            dto.setQuantity(item.quantity());
             dto.setOptionIds(item.resolveOptionIds());
             dto.setToppingIds(item.toppingIds() != null ? item.toppingIds() : List.of());
             dto.setComboSelections(item.comboSelections());
@@ -750,15 +753,29 @@ public class OrderService {
 
         Long effectiveStoreId;
         if (actor.role() == Role.ADMIN) {
-            if (request.storeId() == null) {
-                throw new ApiException(ErrorCode.VALIDATION_ERROR, "storeId is required for ADMIN");
+            if (request.storeId() == null || request.storeId() <= 0) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "storeId is required and must be positive for ADMIN");
             }
             effectiveStoreId = request.storeId();
         } else {
-            if (actor.storeId() == null) {
+            if (actor.storeId() == null || actor.storeId() <= 0) {
                 throw new AccessDeniedException("Store ID missing in staff token");
             }
+            if (request.storeId() != null && !request.storeId().equals(actor.storeId())) {
+                throw new AccessDeniedException("Store mismatch");
+            }
             effectiveStoreId = actor.storeId();
+        }
+
+        String requestedDiningOption = (request.diningOption() != null && !request.diningOption().isBlank())
+                ? request.diningOption().trim().toUpperCase(Locale.ROOT) : "TAKE_AWAY";
+        if (!Set.of("DINE_IN", "TAKE_AWAY").contains(requestedDiningOption)) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "diningOption không hợp lệ");
+        }
+        String requestedPaymentMethod = (request.paymentMethod() != null && !request.paymentMethod().isBlank())
+                ? request.paymentMethod().trim().toUpperCase(Locale.ROOT) : "CASH";
+        if (!Set.of("CASH", "BANK_TRANSFER", "SPLIT").contains(requestedPaymentMethod)) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Phương thức thanh toán POS không hợp lệ");
         }
 
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.indexOf('\0') >= 0 || idempotencyKey.trim().length() > 128) {
@@ -783,10 +800,13 @@ public class OrderService {
 
         List<CartItemDto> items = new ArrayList<>();
         for (CounterOrderItemRequest it : request.items()) {
+            if (it.quantity() == null || it.quantity() < 1 || it.quantity() > CartService.MAX_ITEM_QUANTITY) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "Số lượng món phải từ 1 đến " + CartService.MAX_ITEM_QUANTITY);
+            }
             CartItemDto itemDto = new CartItemDto();
             itemDto.setProductId(it.productId());
             itemDto.setComboId(it.comboId());
-            itemDto.setQuantity(it.quantity() != null && it.quantity() > 0 ? it.quantity() : 1);
+            itemDto.setQuantity(it.quantity());
             itemDto.setOptionIds(it.resolveOptionIds());
             itemDto.setToppingIds(it.toppingIds() != null ? it.toppingIds() : List.of());
             itemDto.setComboSelections(it.comboSelections());
@@ -855,9 +875,8 @@ public class OrderService {
         // Generate daily queueNumber (1-999) per store
         int queueNumber = generateDailyQueueNumber(effectiveStoreId);
 
-        String diningOption = "DINE_IN".equalsIgnoreCase(request.diningOption()) ? "DINE_IN" : "TAKE_AWAY";
-        String paymentMethod = (request.paymentMethod() != null && !request.paymentMethod().isBlank())
-                ? request.paymentMethod().trim().toUpperCase() : "CASH";
+        String diningOption = requestedDiningOption;
+        String paymentMethod = requestedPaymentMethod;
         if (amountToCollect.signum() == 0) paymentMethod = "CASH";
 
         final String effectivePaymentMethod = paymentMethod;

@@ -125,7 +125,8 @@ export default function VouchersPage() {
 
   function progress(c: VoucherCampaign) {
     if (c.maxUsage == null || c.maxUsage <= 0) return null;
-    return Math.min(100, Math.round(100 * (c.usage ?? 0) / c.maxUsage));
+    const totalUsed = (c.usage ?? 0) + (c.reservedCount ?? 0);
+    return Math.min(100, Math.round(100 * totalUsed / c.maxUsage));
   }
 
   const canView = (v: PersonalVoucher) => v.state === "ISSUED";
@@ -245,7 +246,7 @@ export default function VouchersPage() {
                     <div className={styles.usage}>
                       <div className={styles.usageText}>
                         <span>{t("globalUsage")}</span>
-                        <strong>{percent === null ? t("unlimited", { used: campaign.usage ?? 0 }) : t("usageProgress", { used: campaign.usage ?? 0, limit: campaign.maxUsage!, percent })}</strong>
+                        <strong>{percent === null ? t("unlimited", { used: (campaign.usage ?? 0) + (campaign.reservedCount ?? 0) }) : t("usageProgress", { used: (campaign.usage ?? 0) + (campaign.reservedCount ?? 0), limit: campaign.maxUsage!, percent })}</strong>
                       </div>
                       {percent !== null && <div className={styles.track} role="progressbar" aria-label={t("globalUsage")}
                         aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}><div style={{ width: percent + "%" }} /></div>}
@@ -254,8 +255,10 @@ export default function VouchersPage() {
                       {voucher
                         ? canView(voucher) && <button type="button" className={styles.primary} onClick={() => void loadDetail(voucher.instanceId)}>{t("viewCode")}<ArrowRight size={17} aria-hidden="true" /></button>
                         : campaign.campaignKind === "PERSONAL"
-                          ? <button type="button" className={styles.primary} disabled={!user || inactive || busyId !== null}
-                              onClick={() => void claim(campaign.id)}>{busyId === campaign.id ? t("claiming") : user ? t("claim") : t("signIn")}<ArrowRight size={17} aria-hidden="true" /></button>
+                          ? !user
+                            ? <Link href="/login?redirect=/vouchers" className={styles.primary}>{t("signIn")}<ArrowRight size={17} aria-hidden="true" /></Link>
+                            : <button type="button" className={styles.primary} disabled={inactive || busyId !== null}
+                                onClick={() => void claim(campaign.id)}>{busyId === campaign.id ? t("claiming") : t("claim")}<ArrowRight size={17} aria-hidden="true" /></button>
                           : <div className={styles.legacyOffer}>
                               {campaign.code && <code className={styles.legacyCode}>{campaign.code}</code>}
                               {campaign.code && <button type="button" className={styles.secondaryButton} disabled={inactive}

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Alert, Button, Empty, Select, Space, Spin, Table, Tag } from "antd";
 import { adminFinance, orderForAdmin, type RefundQuery } from "../../lib/admin-finance";
 import { getErrorMessage, ordersApi, refundsApi, type BackendRefund, type PageResponse, type Store } from "../../lib/api";
+import { useAuth } from "../../context/AuthContext";
 import { useLocaleTools } from "../../i18n/hooks";
 import { pickLocalized } from "../../lib/bilingual";
 import type { AdminOrder } from "../../types/order";
@@ -12,6 +13,7 @@ import "./admin-orders.css";
 export function RefundsPanel({ orderId, stores = [], revision = 0, onChanged }: {
   orderId?: number; stores?: Store[]; revision?: number; onChanged?: () => void;
 }) {
+  const { user } = useAuth();
   const { money, locale } = useLocaleTools();
   const { t } = useTranslation();
   const statusLabels: Record<string, string> = {
@@ -21,6 +23,7 @@ export function RefundsPanel({ orderId, stores = [], revision = 0, onChanged }: 
   };
   const loadedScope = useRef("");
   const [query, setQuery] = useState<RefundQuery>({ page: 0, size: 20 });
+  const isBranchScoped = user.role === "STORE_MANAGER" || Boolean(query.storeId);
   const [page, setPage] = useState<PageResponse<BackendRefund> | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -66,7 +69,7 @@ export function RefundsPanel({ orderId, stores = [], revision = 0, onChanged }: 
   }, [selected]);
 
   return <section className="refunds-panel">
-    <div className="order-section-heading"><h3>{orderId ? t("business:orderspage.refundRequest") : t("admin:ui.refundRequestsAcrossAllBranches")}</h3>
+    <div className="order-section-heading"><h3>{orderId ? t("business:orderspage.refundRequest") : isBranchScoped ? t("admin:ui.refundRequestsForBranch") : t("admin:ui.refundRequestsAcrossAllBranches")}</h3>
       <Tag>{page?.totalElements ?? 0} {t("admin:ui.requests")}</Tag></div>
     <Space wrap>
       {!orderId && <Select aria-label={t("admin:ui.refundBranch")} placeholder={t("business:stores.allStores")} allowClear style={{ width: 200 }} value={query.storeId}

@@ -30,8 +30,12 @@ public class JwtIssuer {
     public JwtIssuer(JwtSettings jwtSettings, AuthProperties authProperties) {
         this.jwtSettings = jwtSettings;
         this.authProperties = authProperties;
-        this.secretKey = jwtSettings.secret() == null ? new byte[0] : jwtSettings.secret().getBytes(StandardCharsets.UTF_8);
-        if (this.secretKey.length < 32 || jwtSettings.secret().startsWith("change-") || jwtSettings.secret().contains("replace-")) {
+        String secret = jwtSettings.secret();
+        this.secretKey = secret == null ? new byte[0] : secret.getBytes(StandardCharsets.UTF_8);
+        String lower = secret == null ? "" : secret.toLowerCase(java.util.Locale.ROOT);
+        if (this.secretKey.length < 32 || lower.startsWith("change-") || lower.contains("change-me")
+                || lower.contains("replace-") || lower.contains("example")
+                || lower.contains("placeholder") || lower.contains("clucky-dev-secret")) {
             throw new IllegalStateException("Configure a strong JWT_SECRET with at least 32 bytes");
         }
     }

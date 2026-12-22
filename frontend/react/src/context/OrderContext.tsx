@@ -31,6 +31,11 @@ import {
   type BackendRefund,
   type Store,
 } from "../lib/api";
+import { pickLocalized } from "../lib/bilingual";
+
+const ORDER_PAGE_SIZE = 200;
+const MAX_ORDER_PAGES = 5;
+const OPEN_REFUND_STATUSES = ["PENDING", "APPROVED", "PROCESSING", "WAITING_BANK_DETAILS"];
 
 export interface StoreOpenState {
   isOpen: boolean;
@@ -73,7 +78,7 @@ export function evaluateStoreOpenState(store: Store | null | undefined): StoreOp
   const { minutes: nowMins, formatted: currentTimeVn } = getCurrentVnMinutes();
   const openTime = (store?.openTime || "09:00").slice(0, 5);
   const closeTime = (store?.closeTime || "22:30").slice(0, 5);
-  const storeName = store?.name || "Clucky";
+  const storeName = pickLocalized(store?.nameI18n, store?.name, getBrowserLocale()) || "Clucky";
 
   if (!store) {
     return {
@@ -241,6 +246,8 @@ interface OrderWorkspace {
   loading: boolean;
   storageError: string;
   actionError: string;
+  refundLoadError: string;
+  ordersTruncated: boolean;
   updateStatus: (
     id: string,
     status: AdminOrderStatus,
@@ -269,10 +276,14 @@ const OrderContext = createContext<OrderWorkspace | null>(null);
 export function OrderProvider({ children }: { children: React.ReactNode }) {
   const [allOrders, setOrders] = useState<AdminOrder[]>(initialOrders);
   const [stores, setStores] = useState<Store[]>([]);
+  const storesRef = useRef<Store[]>([]);
+  storesRef.current = stores;
   const [clockTick, setClockTick] = useState(0);
   const latest = useRef(allOrders);
   const [loading, setLoading] = useState(true);
   const [loadedRevision, setLoadedRevision] = useState(-1);
+  const [ordersTruncated, setOrdersTruncated] = useState(false);
+  const [refundLoadError, setRefundLoadError] = useState("");
 
   const [actionError, setActionError] = useState("");
   useFeedback(actionError);
@@ -281,6 +292,9 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
   const storageError = loadError;
   const { user } = useAuthState();
   const { i18n } = useTranslation();
+  const lang = i18n.resolvedLanguage || i18n.language || getBrowserLocale();
+  const langRef = useRef(lang);
+  langRef.current = lang;
 
   const fetchStores = useCallback(async (signal?: AbortSignal) => {
     if (!user) return;
@@ -316,16 +330,34 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
   }, [user, fetchStores]);
 
   const currentStore = useMemo(() => {
-    if (!stores.length) return null;
-    const targetStoreId = user?.storeId ? Number(user.storeId) : 1;
-    return stores.find((s) => Number(s.id) === targetStoreId) || stores[0] || null;
+    if (!stores.length || !user?.storeId) return null;
+    const targetStoreId = Number(user.storeId);
+    return stores.find((s) => Number(s.id) === targetStoreId) || null;
   }, [stores, user?.storeId]);
 
   const storeOpenState = useMemo(() => {
     void clockTick;
-    void i18n.language;
+    void lang;
     return evaluateStoreOpenState(currentStore);
-  }, [currentStore, clockTick, i18n.language]);
+  }, [currentStore, clockTick, lang]);
+
+  useEffect(() => {
+    if (!stores.length) return;
+    setOrders((prev) => {
+      let changed = false;
+      const next = prev.map((order) => {
+        const matched = stores.find((s) => Number(s.id) === Number(order.storeId));
+        if (!matched) return order;
+        const localized = pickLocalized(matched.nameI18n, matched.name, lang);
+        if (!localized || localized === order.storeName) return order;
+        changed = true;
+        return { ...order, storeName: localized };
+      });
+      if (!changed) return prev;
+      latest.current = next;
+      return next;
+    });
+  }, [stores, lang]);
 
   const refreshOrders = useCallback(async () => {
     if (!user) return;
@@ -334,14 +366,37 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
       const storeIdParam =
         user?.role === "ADMIN" || !user?.storeId ? undefined : Number(user.storeId);
       const canReadRefunds = user?.role === "ADMIN" || user?.role === "STORE_MANAGER";
-      const [remoteOrders, remoteRefunds, images] = await Promise.all([
-        ordersApi.list({ storeId: storeIdParam, size: 200 }),
+
+      const loadAllOrders = async (): Promise<{ rows: BackendOrder[]; truncated: boolean }> => {
+        const rows: BackendOrder[] = [];
+        let truncated = false;
+        for (let page = 0; page < MAX_ORDER_PAGES; page++) {
+          const batch = await ordersApi.list({ storeId: storeIdParam, page, size: ORDER_PAGE_SIZE });
+          if (revision !== getSessionState().revision) return { rows: [], truncated: false };
+          if (!Array.isArray(batch)) break;
+          rows.push(...batch);
+          if (batch.length < ORDER_PAGE_SIZE) return { rows, truncated: false };
+          if (page === MAX_ORDER_PAGES - 1) truncated = true;
+        }
+        return { rows, truncated };
+      };
+
+      let refundErrorText = "";
+      const [orderResult, remoteRefunds, images] = await Promise.all([
+        loadAllOrders(),
         canReadRefunds
-          ? refundsApi.list({ storeId: storeIdParam, size: 200 }).catch(() => [] as BackendRefund[])
+          ? refundsApi.list({ storeId: storeIdParam, size: ORDER_PAGE_SIZE }).catch((err) => {
+              refundErrorText = getErrorMessage(err);
+              return [] as BackendRefund[];
+            })
           : Promise.resolve([] as BackendRefund[]),
         loadOrderItemImages(),
       ]);
       if (revision !== getSessionState().revision) return;
+      const remoteOrders = orderResult.rows;
+      setOrdersTruncated(orderResult.truncated);
+      setRefundLoadError(refundErrorText);
+
       if (Array.isArray(remoteOrders)) {
         const refundByOrderId = new Map<number, BackendRefund>();
         if (Array.isArray(remoteRefunds)) {
@@ -351,23 +406,26 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
             }
           }
         }
+        const activeStores = storesRef.current;
+        const activeLang = langRef.current;
         const mapped = remoteOrders.map((bo) => {
-            const adminOrder = mapBackendOrderToAdminOrder(bo, images);
-            const storeMatch = stores.find((s) => Number(s.id) === Number(bo.storeId));
-            if (storeMatch) {
-              adminOrder.storeName = storeMatch.name;
-            }
-            const ref = refundByOrderId.get(Number(bo.id));
-            if (ref) {
-              adminOrder.hasRefundRequest = ["PENDING", "APPROVED", "PROCESSING", "WAITING_BANK_DETAILS"].includes(ref.status);
-              adminOrder.refundRequestId = ref.id;
-              adminOrder.refundReason = ref.reason;
-              adminOrder.refundAmount = Number(ref.amount);
-              adminOrder.refundStatus = ref.status as any;
-              adminOrder.refundData = ref;
-            }
-            return adminOrder;
-          });
+          const adminOrder = mapBackendOrderToAdminOrder(bo, images);
+          const storeMatch = activeStores.find((s) => Number(s.id) === Number(bo.storeId));
+          if (storeMatch) {
+            const localizedStoreName = pickLocalized(storeMatch.nameI18n, storeMatch.name, activeLang);
+            if (localizedStoreName) adminOrder.storeName = localizedStoreName;
+          }
+          const ref = refundByOrderId.get(Number(bo.id));
+          if (ref) {
+            adminOrder.hasRefundRequest = OPEN_REFUND_STATUSES.includes(ref.status);
+            adminOrder.refundRequestId = ref.id;
+            adminOrder.refundReason = ref.reason;
+            adminOrder.refundAmount = Number(ref.amount);
+            adminOrder.refundStatus = ref.status as AdminOrder["refundStatus"];
+            adminOrder.refundData = ref;
+          }
+          return adminOrder;
+        });
         latest.current = mapped;
         setOrders(mapped);
         setLoadedRevision(revision);
@@ -377,16 +435,19 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
       if (revision === getSessionState().revision) {
         latest.current = [];
         setOrders([]);
+        setOrdersTruncated(false);
         setLoadError(getErrorMessage(error));
       }
     }
-  }, [user, stores]);
+  }, [user]);
 
   useEffect(() => {
     latest.current = [];
     setOrders([]);
     setActionError("");
     setLoadError("");
+    setRefundLoadError("");
+    setOrdersTruncated(false);
     try { localStorage.removeItem(storageKey); } catch {}
     if (!user) { setLoading(false); return; }
     let cancelled = false;
@@ -426,9 +487,15 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
           latest.current = latest.current.map((entry) => {
             if (entry.id !== id) return entry;
             const updated = mapBackendOrderToAdminOrder(saved);
-            return { ...entry, ...updated, items: updated.items.map(item => ({
-              ...item, image: entry.items.find(previous => previous.id === item.id)?.image ?? item.image,
-            })) };
+            return {
+              ...entry,
+              ...updated,
+              storeName: entry.storeName || updated.storeName,
+              items: updated.items.map(item => ({
+                ...item,
+                image: entry.items.find(previous => previous.id === item.id)?.image ?? item.image,
+              })),
+            };
           });
         } else if (action.type === "COD") {
           await paymentsApi.collectCod(id);
@@ -444,7 +511,12 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
             action.decision === "APPROVED" ? "APPROVE" : "REJECT", action.note);
           if (revision !== getSessionState().revision) return false;
           latest.current = latest.current.map((entry) => entry.id === id
-            ? { ...entry, refundStatus: saved.status, hasRefundRequest: saved.status === "PENDING" } : entry);
+            ? {
+                ...entry,
+                refundStatus: saved.status,
+                hasRefundRequest: OPEN_REFUND_STATUSES.includes(saved.status),
+              }
+            : entry);
         }
         setOrders(latest.current);
         return true;
@@ -498,6 +570,8 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
       loading,
       storageError,
       actionError,
+      refundLoadError,
+      ordersTruncated,
       updateStatus,
       confirmCOD,
       reviewRefund,
@@ -513,6 +587,8 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
       loading,
       storageError,
       actionError,
+      refundLoadError,
+      ordersTruncated,
       updateStatus,
       confirmCOD,
       reviewRefund,

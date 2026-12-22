@@ -9,6 +9,7 @@ import { useOrders } from "../../../context/OrderContext";
 import { useAuth } from "../../../context/AuthContext";
 
 import { CheckCircle2, AlertTriangle, Eye, UploadCloud, XCircle } from "lucide-react";
+import { isSafeHttpUrl } from "../../../lib/counter-payment-utils";
 import "../admin-orders.css";
 
 type RefundDetails = BackendRefund & { paymentOperation?: string | null; paymentError?: string | null };
@@ -282,8 +283,8 @@ export const RefundModal: React.FC<RefundModalProps> = ({
     if (!order.refundRequestId) return;
     try {
       const access = await refundsApi.getEvidenceAccess(order.refundRequestId);
-      if (access?.accessUrl) {
-        window.open(access.accessUrl, "_blank", "noopener,noreferrer");
+      if (isSafeHttpUrl(access?.accessUrl)) {
+        window.open(access.accessUrl.trim(), "_blank", "noopener,noreferrer");
       } else {
         message.warning(t("business:refundmodal.unableToProcessThisRefundCheckYourPermissionsAndTheCurrentData"));
       }

@@ -1,15 +1,15 @@
 # Clucky Agent Instructions
 
 ## Scope
-Clucky is a Vietnamese fast-food ordering platform. Keep the two frontends and every backend service independently runnable. Follow `docs/` as the source of product, API, database, RBAC, architecture, and brand requirements.
+Clucky is a Vietnamese fast-food ordering platform. Keep the two frontends and every backend service independently runnable. Follow `architechture/docs/` as the source of product, API, database, RBAC, architecture, and brand requirements.
 
 ## Repository layout
 - `frontend/nextjs`: Customer-facing Next.js application.
 - `frontend/react`: Staff, Store Manager, and Admin React application.
-- `backend/*`: Config Server, Eureka Discovery Server, Gateway, and eight bounded-context services.
+- `backend/*`: Config Server, Eureka Discovery Server, Gateway, nine Java bounded-context services, and Python `ai-assistant-service`.
 - `config-repo`: configuration consumed by Spring Cloud Config Server.
-- `infrastructure`: local Docker Compose and supporting infrastructure.
-- `docs`: requirements and architecture evidence; do not invent undocumented actors, integrations, or business rules.
+- `deploy` & `compose.local.yml`: Docker Compose and deployment infrastructure.
+- `architechture`: requirements, database scripts, diagrams, and architecture evidence; do not invent undocumented actors, integrations, or business rules.
 
 ## Architecture rules
 - Startup order is infrastructure -> Config Server -> Eureka -> business services -> Gateway -> frontends.
@@ -26,7 +26,7 @@ Clucky is a Vietnamese fast-food ordering platform. Keep the two frontends and e
 - Use DTOs at HTTP boundaries; do not expose JPA entities directly.
 - Use Flyway migrations per service. Do not edit an already-applied migration; add a new one.
 - Keep Kafka consumers idempotent and include correlation/event identifiers according to the event contract.
-- Use the Clucky palette and Fredoka/Quicksand typography from `docs/Brand_Guidelines.md`.
+- Use the Clucky palette and Fredoka/Quicksand typography from `architechture/docs/Brand_Guidelines.md`.
 - Preserve `logo_primary.png` and `favicon.png` in both frontend public/static assets; update both applications when branding paths change.
 
 ## Verification

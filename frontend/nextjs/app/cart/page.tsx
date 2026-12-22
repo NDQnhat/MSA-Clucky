@@ -1,10 +1,11 @@
 "use client";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useLocaleTools } from "@/lib/i18n/hooks";
 
 
 import Link from "@/components/ui-loader/navigation-link";
+import { useNavigationRouter as useRouter } from "@/components/ui-loader/use-navigation-router";
 import { useOrder } from "@/components/order/order-provider";
 import { useNavigationTask } from "@/components/ui-loader";
 import { OrderProgress } from "@/components/order/order-progress";
@@ -27,6 +28,7 @@ import styles from "./cart.module.css";
 export default function CartPage() {
   const t = useTranslations();
   const { locale, money: formatPrice } = useLocaleTools();
+  const router = useRouter();
   const {
     items,
     count,
@@ -39,7 +41,85 @@ export default function CartPage() {
   } = useOrder();
   const [itemPendingRemoval, setItemPendingRemoval] = useState<string | null>(null);
   const selectedItem = items.find((item) => item.id === itemPendingRemoval);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const noteDraftsRef = useRef<Record<string, string>>({});
+  const noteTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   useNavigationTask(!ready);
+
+  useEffect(() => {
+    const timers = noteTimersRef.current;
+    return () => {
+      for (const timer of Object.values(timers)) clearTimeout(timer);
+    };
+  }, []);
+
+  const flushNote = useCallback(async (itemId: string): Promise<boolean> => {
+    const timer = noteTimersRef.current[itemId];
+    if (timer) {
+      clearTimeout(timer);
+      delete noteTimersRef.current[itemId];
+    }
+    if (!(itemId in noteDraftsRef.current)) return true;
+    const draft = noteDraftsRef.current[itemId];
+    const currentItem = itemsRef.current.find((entry) => entry.id === itemId);
+    if (!currentItem || draft === (currentItem.note ?? "")) {
+      delete noteDraftsRef.current[itemId];
+      setNoteDrafts((prev) => {
+        if (!(itemId in prev)) return prev;
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      return true;
+    }
+    const ok = await updateNote(itemId, draft);
+    if (ok) {
+      if (noteDraftsRef.current[itemId] === draft) {
+        delete noteDraftsRef.current[itemId];
+        setNoteDrafts((prev) => {
+          if (prev[itemId] !== draft) return prev;
+          const next = { ...prev };
+          delete next[itemId];
+          return next;
+        });
+      }
+    }
+    return ok;
+  }, [updateNote]);
+
+  const hasDirtyNotes = () =>
+    Object.entries(noteDraftsRef.current).some(([id, draft]) => {
+      const current = itemsRef.current.find((entry) => entry.id === id);
+      return Boolean(current && draft !== (current.note ?? ""));
+    });
+
+  const flushAllNotes = useCallback(async (): Promise<boolean> => {
+    const ids = Object.keys(noteDraftsRef.current);
+    let allOk = true;
+    for (const id of ids) {
+      if (!(await flushNote(id))) allOk = false;
+    }
+    return allOk;
+  }, [flushNote]);
+
+  const handleNoteChange = (itemId: string, value: string) => {
+    noteDraftsRef.current[itemId] = value;
+    setNoteDrafts((prev) => ({ ...prev, [itemId]: value }));
+    const existing = noteTimersRef.current[itemId];
+    if (existing) clearTimeout(existing);
+    noteTimersRef.current[itemId] = setTimeout(() => {
+      delete noteTimersRef.current[itemId];
+      void flushNote(itemId);
+    }, 500);
+  };
+
+  const handleAdjustQuantity = async (itemId: string, delta: number) => {
+    const flushed = await flushNote(itemId);
+    if (!flushed) return;
+    await updateQuantity(itemId, delta);
+  };
 
   return (
     <>
@@ -136,10 +216,10 @@ export default function CartPage() {
                         id={`cart-note-${item.id}`}
                         type="text"
                         placeholder={t("business.cart.notesForTheRestaurantEGLessIceMediumSpice")}
-                        key={`${item.id}-${item.note ?? ""}`}
-                        defaultValue={item.note || ""}
-                        onBlur={(event) => {
-                          if (event.target.value !== (item.note ?? "")) updateNote(item.id, event.target.value);
+                        value={noteDrafts[item.id] ?? item.note ?? ""}
+                        onChange={(event) => handleNoteChange(item.id, event.target.value)}
+                        onBlur={() => {
+                          void flushNote(item.id);
                         }}
                         disabled={cartPending}
                         className={styles.noteInput}
@@ -164,7 +244,10 @@ export default function CartPage() {
                       >
                         <button
                           type="button"
-                          onClick={() => item.quantity <= 1 ? setItemPendingRemoval(item.id) : updateQuantity(item.id, -1)}
+                          onClick={() => {
+                            if (item.quantity <= 1) setItemPendingRemoval(item.id);
+                            else void handleAdjustQuantity(item.id, -1);
+                          }}
                           disabled={cartPending}
                           className={styles.stepperBtn}
                           aria-label={item.quantity <= 1
@@ -176,7 +259,7 @@ export default function CartPage() {
                         <span className={styles.stepperVal}>{item.quantity}</span>
                         <button
                           type="button"
-                          onClick={() => updateQuantity(item.id, 1)}
+                          onClick={() => void handleAdjustQuantity(item.id, 1)}
                           disabled={cartPending}
                           className={styles.stepperBtn}
                           aria-label={t("business.cart.increase", { value1: itemName })}
@@ -225,7 +308,18 @@ export default function CartPage() {
                 </strong>
               </div>
 
-              <Link href="/checkout" className={styles.checkoutBtn}> {t("business.cart.checkout")} <ArrowRight size={18} />
+              <Link
+                href="/checkout"
+                className={styles.checkoutBtn}
+                onClick={(event) => {
+                  if (!hasDirtyNotes()) return;
+                  event.preventDefault();
+                  void flushAllNotes().then((allOk) => {
+                    if (allOk) router.push("/checkout");
+                  });
+                }}
+              >
+                {t("business.cart.checkout")} <ArrowRight size={18} />
               </Link>
 
               <p className={styles.summaryHint}> {t("business.cart.deliveryFeesAndDiscountsWillBeCalculatedAtCheckout")} </p>

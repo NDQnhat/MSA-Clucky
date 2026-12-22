@@ -161,12 +161,15 @@ public class KafkaConfig {
             ConsumerFactory<String, String> consumerFactory,
             KafkaTemplate<String, String> kafkaTemplate,
             ObjectMapper mapper,
-            @Value("${clucky.kafka.retry.dlt-timeout-sec:10}") long dltTimeoutSec) {
-        if (dltTimeoutSec < 1) throw new IllegalArgumentException("Invalid DLT timeout");
+            @Value("${clucky.kafka.retry.dlt-timeout-sec:10}") long dltTimeoutSec,
+            @Value("${clucky.kafka.security-email-max-attempts:10}") int securityEmailMaxAttempts) {
+        if (dltTimeoutSec < 1 || securityEmailMaxAttempts < 0 || securityEmailMaxAttempts > 100) {
+            throw new IllegalArgumentException("Invalid security email retry policy");
+        }
         var factory = new ConcurrentKafkaListenerContainerFactory<String, String>();
         factory.setConsumerFactory(consumerFactory);
         var handler = new DefaultErrorHandler(createDltRecoverer(kafkaTemplate, mapper, dltTimeoutSec),
-                new FixedBackOff(5000L, FixedBackOff.UNLIMITED_ATTEMPTS));
+                new FixedBackOff(5000L, securityEmailMaxAttempts));
         handler.setAckAfterHandle(true);
         handler.setCommitRecovered(true);
         handler.setRetryListeners(KafkaLogging::failedDelivery);

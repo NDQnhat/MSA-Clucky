@@ -41,13 +41,13 @@ public class RefundEvidenceService {
         }
     }
 
-    public void validateFile(MultipartFile file) {
+    public byte[] validateFile(MultipartFile file) {
         if (file == null || file.isEmpty()) throw new ApiException(ErrorCode.VALIDATION_ERROR);
         if (file.getSize() > MAX_FILE_SIZE) throw new ApiException(ErrorCode.REQUEST_TOO_LARGE);
         String contentType = file.getContentType();
         if (contentType == null || !ALLOWED_MIME_TYPES.contains(contentType.toLowerCase(java.util.Locale.ROOT)))
             throw new ApiException(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "Refund evidence supports JPEG and PNG only (maximum 5 MiB).");
-        verifiedImage(file);
+        return verifiedImage(file);
     }
 
     private byte[] verifiedImage(MultipartFile file) {
@@ -77,14 +77,14 @@ public class RefundEvidenceService {
     public record UploadResult(String publicId, String secureUrl) {}
 
     public UploadResult uploadEvidence(Long storeId, Long refundRequestId, String attemptId, MultipartFile file) {
-        validateFile(file);
+        byte[] sanitizedImage = validateFile(file);
         requireProvider();
         if (attemptId == null || attemptId.isBlank()) throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
 
         try {
             String expectedId = properties.getFolder() + "/refunds/" + storeId + "/" + refundRequestId + "/" + attemptId + "/" + UUID.randomUUID();
             Map<String, Object> params = ObjectUtils.asMap("public_id", expectedId, "resource_type", "image", "type", "authenticated", "overwrite", false);
-            Map<?, ?> result = cloudinary.uploader().upload(verifiedImage(file), params);
+            Map<?, ?> result = cloudinary.uploader().upload(sanitizedImage, params);
             String publicId = (String) result.get("public_id");
             if (!expectedId.equals(publicId) || !"authenticated".equals(result.get("type")) || !"image".equals(result.get("resource_type")) || !"png".equals(result.get("format"))) throw new ApiException(ErrorCode.EVIDENCE_DELIVERY_UNAVAILABLE);
             LOG.info("event=refund_evidence_uploaded refundRequestId={} attemptId={} publicId={}", refundRequestId, attemptId, publicId);

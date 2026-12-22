@@ -120,17 +120,20 @@ public class EmailSenderService {
         maintain();
         if (!properties.enabled()) return;
         for (int processed = 0; processed < 5 && !Thread.currentThread().isInterrupted(); processed++) {
-            if (!dispatchOne()) return;
+            boolean preferNonSensitive = processed == 4;
+            if (!dispatchOne(preferNonSensitive)) return;
         }
     }
 
-    private boolean dispatchOne() {
+    private boolean dispatchOne(boolean preferNonSensitive) {
         var delivery = transactions.execute(transaction -> {
+            String orderClause = preferNonSensitive
+                    ? "ORDER BY sensitive ASC, next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED"
+                    : "ORDER BY sensitive DESC, next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED";
             var candidates = jdbc.queryForList("""
                     SELECT * FROM notification_service.email_logs
                     WHERE status='QUEUED' AND snapshot_version=1 AND expires_at>now() AND next_attempt_at<=now()
-                    ORDER BY sensitive DESC, next_attempt_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
-                    """);
+                    """ + orderClause);
             if (candidates.isEmpty()) return null;
             var row = candidates.getFirst();
             UUID token = UUID.randomUUID();
@@ -272,7 +275,8 @@ public class EmailSenderService {
             Instant expiresAt, long retryDelaySeconds, Instant now) {
         if (!java.util.Set.of("SMTP_CONNECT_FAILED", "SMTP_TRANSIENT_FAILED").contains(outcome)
                 || expiresAt == null || retryDelaySeconds < 0) return false;
-        if (!sensitive && cycleAttempts >= maxRetries) return false;
+        int limit = sensitive ? Math.max(maxRetries * 2, 6) : maxRetries;
+        if (cycleAttempts >= limit) return false;
         return expiresAt.isAfter(now.plusSeconds(retryDelaySeconds));
     }
 

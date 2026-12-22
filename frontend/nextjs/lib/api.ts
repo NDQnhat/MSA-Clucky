@@ -254,6 +254,7 @@ export interface BackendCartDto {
 export interface CartItemPayload {
   productId?: number;
   comboId?: number;
+  storeId?: number | null;
   itemName: string;
   itemNameI18n?: LocalizedText | null;
   unitPrice?: number;
@@ -623,7 +624,6 @@ function comboAsProduct(combo: ComboItem): ProductItem {
     slug: `combo-${combo.id}`,
     name: combo.name,
     nameI18n: combo.nameI18n,
-    categoryId: 3,
     categoryName: 'Combo',
     categoryNameI18n: { vi: 'Combo', en: 'Combos' },
     category: 'Combo',
@@ -765,11 +765,16 @@ export interface ReviewDto {
   replies: ReviewReplyDto[];
 }
 
+export interface PublicReviewDto extends Omit<ReviewDto, "customerId" | "orderId"> {
+  customerId: number | null;
+  orderId: number | null;
+}
+
 export interface ProductReviewSummaryDto {
   productId: number;
   averageRating: number;
   totalReviews: number;
-  reviews: ReviewDto[];
+  reviews: PublicReviewDto[];
 }
 
 export interface CreateReviewPayload {

@@ -129,8 +129,7 @@ public class StoreService {
 
     public StoreDto.Response updateOperation(Long id, StoreDto.OperationRequest request) {
         var actor = com.clucky.catalogstoreservice.config.CurrentActor.require();
-        if (actor.role() == com.clucky.catalogstoreservice.dto.Role.ADMIN || request.getExpectedVersion() != null)
-            events.expect("stores", id, request.getExpectedVersion());
+        events.expect("stores", id, request.getExpectedVersion());
         Store store = storeRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy chi nhánh với mã: " + id));
         if (actor.role() != com.clucky.catalogstoreservice.dto.Role.ADMIN) {
@@ -231,8 +230,7 @@ public class StoreService {
     }
 
     public StoreDto.Response updateLocation(Long id, StoreDto.LocationRequest request) {
-        if (com.clucky.catalogstoreservice.config.CurrentActor.require().role() == com.clucky.catalogstoreservice.dto.Role.ADMIN || request.expectedVersion() != null)
-            events.expect("stores", id, request.expectedVersion());
+        events.expect("stores", id, request.expectedVersion());
         Store store = storeRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Store not found"));
         store.setLatitude(request.latitude());
         store.setLongitude(request.longitude());

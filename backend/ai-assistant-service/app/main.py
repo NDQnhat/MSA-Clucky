@@ -2,11 +2,13 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response, status
 
 from app.api.routes import router
-from app.db.postgres import bootstrap_schema
+from app.config import get_settings
+from app.db.postgres import bootstrap_schema, close_pool, db_health
 from app.rag.indexer import run_reindex
+from app.security.auth import close_redis, redis_health
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,12 +34,19 @@ async def _initial_index_task() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    get_settings().validate_runtime_secrets()
     await bootstrap_schema()
     task = asyncio.create_task(_initial_index_task())
     try:
         yield
     finally:
         task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+        await asyncio.to_thread(close_pool)
+        await close_redis()
 
 
 app = FastAPI(
@@ -51,5 +60,20 @@ app.include_router(router)
 
 
 @app.get("/actuator/health")
-async def actuator_health() -> dict:
-    return {"status": "UP"}
+async def actuator_health(response: Response) -> dict:
+    try:
+        await db_health()
+        db_ok = True
+    except Exception:
+        db_ok = False
+    redis_ok = await redis_health()
+    all_ok = db_ok and redis_ok
+    if not all_ok:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return {
+        "status": "UP" if all_ok else "DEGRADED",
+        "components": {
+            "db": {"status": "UP" if db_ok else "DOWN"},
+            "redis": {"status": "UP" if redis_ok else "DOWN"},
+        },
+    }

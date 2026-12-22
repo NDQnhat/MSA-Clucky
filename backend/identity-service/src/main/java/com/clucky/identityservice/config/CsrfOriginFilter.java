@@ -31,9 +31,12 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Component
 public class CsrfOriginFilter extends OncePerRequestFilter {
     private static final Set<String> PROTECTED_PATHS = Set.of(
+            "/api/auth/register", "/api/auth/resend-otp", "/api/auth/forgot-password",
             "/api/auth/refresh", "/api/auth/logout", "/api/auth/reset-password",
             "/api/auth/login", "/api/auth/verify-otp", "/api/auth/google", "/api/auth/google/complete",
-            "/api/auth/branch/challenge", "/api/auth/branch/finish", "/api/auth/branch/management/finish");
+            "/api/auth/change-password/request", "/api/auth/change-password/confirm",
+            "/api/auth/branch/challenge", "/api/auth/branch/finish", "/api/auth/branch/management/finish",
+            "/api/auth/branch/change-password/request", "/api/auth/branch/change-password/confirm");
 
     private final List<String> allowedOrigins;
     private final ObjectMapper mapper;
@@ -56,11 +59,8 @@ public class CsrfOriginFilter extends OncePerRequestFilter {
             FilterChain chain) throws ServletException, IOException {
         String origin = request.getHeader(HttpHeaders.ORIGIN);
         String candidate = origin != null ? origin : refererOrigin(request.getHeader(HttpHeaders.REFERER));
-        boolean sameOrigin = candidate != null && candidate.equalsIgnoreCase(
-                request.getScheme() + "://" + request.getServerName()
-                        + (isDefaultPort(request) ? "" : ":" + request.getServerPort()));
 
-        if (candidate == null || (!sameOrigin && !allowedOrigins.contains(normalize(candidate)))) {
+        if (candidate == null || !allowedOrigins.contains(normalize(candidate))) {
             request.setAttribute(CorrelationIdFilter.ERROR_CODE, ErrorCode.FORBIDDEN.name());
             response.setStatus(HttpServletResponse.SC_FORBIDDEN);
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
@@ -73,12 +73,6 @@ public class CsrfOriginFilter extends OncePerRequestFilter {
 
     private String normalize(String value) {
         return value.toLowerCase(Locale.ROOT).replaceAll("/+$", "");
-    }
-
-    private boolean isDefaultPort(HttpServletRequest request) {
-        int port = request.getServerPort();
-        return ("http".equals(request.getScheme()) && port == 80)
-                || ("https".equals(request.getScheme()) && port == 443);
     }
 
     private String refererOrigin(String referer) {

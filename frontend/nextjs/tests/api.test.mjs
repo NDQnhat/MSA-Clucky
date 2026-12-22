@@ -72,10 +72,13 @@ function load(client, handler, sharedLocks = locks()) {
   }
   const path = client === 'admin' ? '../../react/src/lib/session.ts' : '../lib/session.ts';
   const session = compile(readFileSync(new URL(path, import.meta.url), 'utf8')
-    .replace('import.meta.env.VITE_API_URL', '"http://localhost:8080"'));
+    .replace('import.meta.env.VITE_API_URL', '"http://localhost:8080"'), name => {
+    if (name === './i18n/locale' || name === '../i18n/locale') return { getBrowserLocale: () => 'vi' };
+    throw new Error(`Unexpected import: ${name}`);
+  });
   const api = client === 'customer' ? compile(readFileSync(new URL('../lib/api.ts', import.meta.url), 'utf8'), name => {
     if (name === './session') return session;
-    if (name === './i18n/core') return { getBrowserLocale: () => 'vi', getErrorMessage: () => '' };
+    if (name === './i18n/core') return { getBrowserLocale: () => 'vi', getErrorMessage: () => '', normalizeLocale: (l) => l === 'en' ? 'en' : 'vi' };
     throw new Error(`Unexpected import: ${name}`);
   }) : null;
   return { session, api, requests, storage, events };

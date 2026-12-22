@@ -14,6 +14,7 @@ import { ComboForm } from './ComboForm';
 import { CatalogImage } from './ImageField';
 import { CategoryOrderList } from './CategoryOrderList';
 import { matchesCatalogSearch } from './presentation';
+import { isComboCategoryLike } from '../../lib/counter-payment-utils';
 import './catalog.css';
 
 export const CatalogPage: React.FC = () => {
@@ -148,8 +149,7 @@ export const CatalogPage: React.FC = () => {
   const categoryCount = (row: AdminCategory) => {
     const productsInCategory = catalog.products.filter(product => product.categoryId === row.id).length;
     // Combos are stored separately from products, so they have no categoryId.
-    // The seeded Combo category (id 3) represents them even if it is renamed.
-    const isCombo = row.id === 3 || row.name.trim().toLocaleLowerCase() === 'combo';
+    const isCombo = isComboCategoryLike(row);
     if (isCombo) return `${catalog.combos.length} combo${productsInCategory ? ` · ${productsInCategory} ${t('business:orderspage.items')}` : ''}`;
     return `${productsInCategory} ${t('business:orderspage.items')}`;
   };

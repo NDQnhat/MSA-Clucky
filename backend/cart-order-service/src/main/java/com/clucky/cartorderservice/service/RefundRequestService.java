@@ -158,6 +158,11 @@ public class RefundRequestService {
                     && request.bankAccountName() != null && !request.bankAccountName().trim().isBlank();
 
             if (hasIncomingBankDetails && Set.of("PENDING", "WAITING_BANK_DETAILS").contains(refund.getStatus())) {
+                state(refund, "PENDING", "WAITING_BANK_DETAILS");
+                if (request.expectedBankDetailsVersion() != null
+                        && !request.expectedBankDetailsVersion().equals(refund.getBankDetailsVersion())) {
+                    throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+                }
                 if (!request.bankBin().matches("\\d{6}") || !request.bankAccountNo().matches("\\d{1,80}")) {
                     throw new ApiException(ErrorCode.VALIDATION_ERROR);
                 }
@@ -172,7 +177,10 @@ public class RefundRequestService {
                 refund.setBankAccountNo(request.bankAccountNo().trim());
                 refund.setBankAccountName(request.bankAccountName().trim().toUpperCase(Locale.ROOT));
                 if ("WAITING_BANK_DETAILS".equals(refund.getStatus())) {
-                    refund.setStatus("APPROVED");
+                    refund.setStatus("PENDING");
+                    refund.setReviewedBy(null);
+                    refund.setReviewedAt(null);
+                    refund.setReviewRole(null);
                 }
                 if (refund.getBankDetailsVersion() == null) {
                     refund.setBankDetailsVersion(1);
@@ -370,7 +378,12 @@ public class RefundRequestService {
         refund.setBankAccountNo(request.bankAccountNo().trim());
         refund.setBankAccountName(request.bankAccountName().trim().toUpperCase(Locale.ROOT));
         refund.setBankDetailsVersion(refund.getBankDetailsVersion() + 1);
-        if ("WAITING_BANK_DETAILS".equals(refund.getStatus())) refund.setStatus("APPROVED");
+        if ("WAITING_BANK_DETAILS".equals(refund.getStatus())) {
+            refund.setStatus("PENDING");
+            refund.setReviewedBy(null);
+            refund.setReviewedAt(null);
+            refund.setReviewRole(null);
+        }
         if (!order.isCustomerEmailVerified() && CurrentActor.require().role() == Role.CUSTOMER) {
             String customerEmail = profiles.currentCustomerEmail(order.getCustomerId());
             if (customerEmail != null) {
@@ -412,6 +425,8 @@ public class RefundRequestService {
         if ("REFUNDED".equals(refund.getStatus()) || refund.getConfirmationRequestedAt() != null) return response(refund, order);
         state(refund, "PROCESSING"); cancellation(order); validateEvidence(refund, order);
         var actor = CurrentActor.require();
+        if (refund.getReviewedBy() != null && Objects.equals(refund.getReviewedBy(), actor.userId()))
+            throw new ApiException(ErrorCode.FORBIDDEN, "Four-eyes control requires a different approver and confirmer");
         if (!Objects.equals(processingAttempt(refund).getCreatedBy(), actor.userId()) && actor.role() != Role.ADMIN)
             throw new ApiException(ErrorCode.INVALID_REFUND_STATE);
         refund.setConfirmationRequestedAt(Instant.now()); refund.setConfirmationRequestedBy(actor.userId());

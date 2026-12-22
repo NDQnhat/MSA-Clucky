@@ -37,7 +37,7 @@ public class ReportExportService {
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final DateTimeFormatter TIMESTAMP_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
             .withZone(ReportProjectionService.VIETNAM_ZONE);
-    private static final DecimalFormat CURRENCY_FMT = createCurrencyFormat();
+    private static final ThreadLocal<DecimalFormat> CURRENCY_FMT = ThreadLocal.withInitial(ReportExportService::createCurrencyFormat);
 
     private static final String[] HEADERS = {
             "STT",
@@ -317,7 +317,7 @@ public class ReportExportService {
                     addPdfCell(table, String.valueOf(stt++), dataFont, Element.ALIGN_CENTER);
                     addPdfCell(table, item.statDate() != null ? item.statDate().format(DATE_FMT) : "", dataFont, Element.ALIGN_CENTER);
                     addPdfCell(table, String.valueOf(item.storeId() != null ? item.storeId() : 0L), dataFont, Element.ALIGN_CENTER);
-                    addPdfCell(table, CURRENCY_FMT.format(countOrZero(item.orderCount())), dataFont, Element.ALIGN_RIGHT);
+                    addPdfCell(table, CURRENCY_FMT.get().format(countOrZero(item.orderCount())), dataFont, Element.ALIGN_RIGHT);
                     addPdfCell(table, formatCurrency(item.codAmount()), dataFont, Element.ALIGN_RIGHT);
                     addPdfCell(table, formatCurrency(item.transferAmount()), dataFont, Element.ALIGN_RIGHT);
                     addPdfCell(table, formatCurrency(item.reconciledTransferAmount()), dataFont, Element.ALIGN_RIGHT);
@@ -337,7 +337,7 @@ public class ReportExportService {
             totalLabelCell.setPadding(5f);
             table.addCell(totalLabelCell);
 
-            addPdfCell(table, CURRENCY_FMT.format(countOrZero(report.totalOrderCount())), boldFont, Element.ALIGN_RIGHT, CLUCKY_CREAM);
+            addPdfCell(table, CURRENCY_FMT.get().format(countOrZero(report.totalOrderCount())), boldFont, Element.ALIGN_RIGHT, CLUCKY_CREAM);
             addPdfCell(table, formatCurrency(report.totalCodAmount()), boldFont, Element.ALIGN_RIGHT, CLUCKY_CREAM);
             addPdfCell(table, formatCurrency(report.totalTransferAmount()), boldFont, Element.ALIGN_RIGHT, CLUCKY_CREAM);
             addPdfCell(table, formatCurrency(report.totalReconciledTransferAmount()), boldFont, Element.ALIGN_RIGHT, CLUCKY_CREAM);
@@ -490,8 +490,8 @@ public class ReportExportService {
                 addPdfCell(table, String.valueOf(stt++), dataFont, Element.ALIGN_CENTER);
                 addPdfCell(table, item.itemType(), dataFont, Element.ALIGN_CENTER);
                 addPdfCell(table, item.itemName(), dataFont, Element.ALIGN_LEFT);
-                addPdfCell(table, CURRENCY_FMT.format(item.quantitySold()), dataFont, Element.ALIGN_RIGHT);
-                addPdfCell(table, CURRENCY_FMT.format(item.orderCount()), dataFont, Element.ALIGN_RIGHT);
+                addPdfCell(table, CURRENCY_FMT.get().format(item.quantitySold()), dataFont, Element.ALIGN_RIGHT);
+                addPdfCell(table, CURRENCY_FMT.get().format(item.orderCount()), dataFont, Element.ALIGN_RIGHT);
                 addPdfCell(table, formatCurrency(item.grossRevenue()), dataFont, Element.ALIGN_RIGHT);
                 addPdfCell(table, formatCurrency(item.allocatedNetRevenue()), boldFont, Element.ALIGN_RIGHT);
                 addPdfCell(table, item.revenueSharePct() + "%", dataFont, Element.ALIGN_RIGHT);
@@ -519,7 +519,7 @@ public class ReportExportService {
         Cell cell = row.createCell(colIdx);
         cell.setCellValue(safe.doubleValue());
         cell.setCellStyle(style);
-        maxChars[colIdx] = Math.max(maxChars[colIdx], CURRENCY_FMT.format(safe).length());
+        maxChars[colIdx] = Math.max(maxChars[colIdx], CURRENCY_FMT.get().format(safe).length());
     }
 
     private int countOrZero(Integer value) {
@@ -546,7 +546,7 @@ public class ReportExportService {
         if (amount == null) {
             return "0 đ";
         }
-        return CURRENCY_FMT.format(amount) + " đ";
+        return CURRENCY_FMT.get().format(amount) + " đ";
     }
 
     /**

@@ -211,7 +211,7 @@ class CatalogRegressionTest {
                     .header("alg", "HS256").subject("1").claim("role", "STORE_MANAGER").claim("storeId", 1L).build();
             org.springframework.security.core.context.SecurityContextHolder.getContext()
                     .setAuthentication(new org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken(jwt, List.of()));
-            service.updateStoreThreshold(1L, 10, null);
+            service.updateStoreThreshold(1L, 10, 0L);
         } finally {
             org.springframework.security.core.context.SecurityContextHolder.clearContext();
         }

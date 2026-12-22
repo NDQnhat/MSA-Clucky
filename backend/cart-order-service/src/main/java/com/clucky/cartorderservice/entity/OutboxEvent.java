@@ -48,6 +48,9 @@ public class OutboxEvent {
     @Column(name = "last_error", nullable = true, columnDefinition = "text")
     private String lastError;
 
+    @Column(name = "next_attempt_at", nullable = false)
+    private Instant nextAttemptAt = Instant.now();
+
     public OutboxEvent() {}
 
     public OutboxEvent(String eventId, String aggregateType, String aggregateId,
@@ -61,6 +64,7 @@ public class OutboxEvent {
         this.status = "PENDING";
         this.retryCount = 0;
         this.createdAt = Instant.now();
+        this.nextAttemptAt = this.createdAt;
     }
 
     public Long getId() { return id; }
@@ -98,4 +102,7 @@ public class OutboxEvent {
 
     public String getLastError() { return lastError; }
     public void setLastError(String lastError) { this.lastError = lastError; }
+
+    public Instant getNextAttemptAt() { return nextAttemptAt; }
+    public void setNextAttemptAt(Instant nextAttemptAt) { this.nextAttemptAt = nextAttemptAt; }
 }

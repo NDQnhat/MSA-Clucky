@@ -2,28 +2,32 @@ package com.clucky.cartorderservice.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.clucky.cartorderservice.cart.ComboSelectionDto;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record CounterOrderItemRequest(
-        Long productId,
-        Long comboId,
-        @Min(value = 1, message = "Quantity must be greater than 0") Integer quantity,
-        List<Long> optionIds,
-        List<Long> toppingIds,
-        List<Object> options,
-        String note,
-        List<ComboSelectionDto> comboSelections
+        @Positive Long productId,
+        @Positive Long comboId,
+        @NotNull(message = "Quantity is required") @Min(value = 1, message = "Quantity must be greater than 0") @Max(value = 99, message = "Quantity must not exceed 99") Integer quantity,
+        @Size(max = 50) List<@Positive Long> optionIds,
+        @Size(max = 50) List<@Positive Long> toppingIds,
+        @Size(max = 50) List<Object> options,
+        @Size(max = 500) String note,
+        @Size(max = 50) @Valid List<ComboSelectionDto> comboSelections
 ) {
     public CounterOrderItemRequest(Long productId, Long comboId, Integer quantity, List<Long> optionIds, List<Long> toppingIds, List<Object> options, String note) {
         this(productId, comboId, quantity, optionIds, toppingIds, options, note, List.of());
     }
 
     public CounterOrderItemRequest {
-        quantity = quantity != null && quantity > 0 ? quantity : 1;
         optionIds = optionIds != null ? optionIds : List.of();
         toppingIds = toppingIds != null ? toppingIds : List.of();
         options = options != null ? options : List.of();

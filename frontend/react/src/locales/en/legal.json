@@ -47,5 +47,6 @@
   "bullet": "List",
   "link": "Insert link",
   "linkPrompt": "Enter an https:// URL",
+  "linkInvalid": "Enter a valid http:// or https:// URL.",
   "noChanges": "The latest draft content is displayed."
 }

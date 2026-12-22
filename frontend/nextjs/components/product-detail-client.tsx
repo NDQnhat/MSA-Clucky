@@ -9,7 +9,9 @@ import { FoodImage } from "@/components/order/food-image";
 import Link from "@/components/ui-loader/navigation-link";
 import { useOrder } from "@/components/order/order-provider";
 import { type Product } from "@/lib/products";
+import type { CartItem } from "@/lib/types/order";
 import { catalogSelectionId } from "@/lib/cart";
+import { Modal } from "@/components/ui/modal";
 import { ArrowLeft, Minus, Plus, ShoppingBag, Check } from "lucide-react";
 import { ProductReviewsSection } from "@/components/reviews/product-reviews-section";
 import { ComboCustomizer, comboChoiceKey, configuredComboOption, type ComboComponent } from "@/components/combos/combo-customizer";
@@ -29,7 +31,8 @@ export function ProductDetailClient({ product, storeId, itemType, comboComponent
   const resolvedCategoryName = pickLocalized(product.categoryNameI18n, product.categoryName || product.category || "", locale);
 
   const { money: formatPrice } = useLocaleTools();
-  const { addItem, ready, cartPending } = useOrder();
+  const { items, addItem, clearCart, ready, cartPending } = useOrder();
+  const [pendingSwitchItem, setPendingSwitchItem] = useState<CartItem | null>(null);
 
   // Selected single options (one choice per group)
   const [selectedOptions, setSelectedOptions] = useState<
@@ -194,12 +197,28 @@ export function ProductDetailClient({ product, storeId, itemType, comboComponent
     };
   }, [product, selectedOptions, selectedToppings, quantity, itemType, comboOptionSnapshots, comboToppingSnapshots]);
 
+  const performAddItem = async (cartItem: CartItem) => {
+    const added = await addItem(cartItem);
+    if (!added) return false;
+    setIsAddedSuccess(true);
+    if (addTimer.current) clearTimeout(addTimer.current);
+    addTimer.current = setTimeout(() => {
+      setIsAddedSuccess(false);
+    }, 600);
+    return true;
+  };
+
   const handleAddToCart = async () => {
     if (!ready || cartPending || isSoldOut || isAddedSuccess) return;
-    const added = await addItem({
+    const normalizedStoreId =
+      storeId != null && Number.isSafeInteger(storeId) && storeId > 0
+        ? storeId
+        : undefined;
+    const newItem: CartItem = {
       id: crypto.randomUUID(),
       productId: itemType === "PRODUCT" ? Number(product.id) : undefined,
       comboId: itemType === "COMBO" ? Number(product.id) : undefined,
+      storeId: normalizedStoreId,
       itemType,
       optionIds: itemType === "COMBO" ? [] : Object.values(selectedOptions).map(value => catalogSelectionId(value, "opt")),
       toppingIds: itemType === "COMBO" ? [] : selectedToppings.map(value => catalogSelectionId(value, "top")),
@@ -212,7 +231,7 @@ export function ProductDetailClient({ product, storeId, itemType, comboComponent
       basePrice: product.basePrice || product.price,
       unitPrice,
       quantity,
-      image: product.imageUrl || product.image,
+      image: product.imageUrl || product.image || "/images/food-placeholder.svg",
       note: specialNote.trim(),
       options: itemType === "COMBO" ? comboOptionSnapshots : product.options?.flatMap((group) => {
         const choice = group.choices.find(
@@ -239,13 +258,19 @@ export function ProductDetailClient({ product, storeId, itemType, comboComponent
           nameI18n: top.nameI18n ?? undefined,
           extraPrice: top.price,
         })),
-    });
-    if (!added) return;
-    setIsAddedSuccess(true);
-    if (addTimer.current) clearTimeout(addTimer.current);
-    addTimer.current = setTimeout(() => {
-      setIsAddedSuccess(false);
-    }, 600);
+    };
+    const hasDifferentStore =
+      normalizedStoreId !== undefined &&
+      items.some(
+        (existing) =>
+          existing.storeId != null &&
+          Number(existing.storeId) !== normalizedStoreId,
+      );
+    if (hasDifferentStore) {
+      setPendingSwitchItem(newItem);
+      return;
+    }
+    await performAddItem(newItem);
   };
 
   const isSoldOut = product.isActive === false || product.isSoldOut === true || product.isAvailable === false;
@@ -297,7 +322,7 @@ export function ProductDetailClient({ product, storeId, itemType, comboComponent
           >
             <FoodImage
               src={product.imageUrl || product.image}
-              alt={product.alt || product.name}
+              alt={product.alt || resolvedProductName}
               style={{
                 width: "100%",
                 aspectRatio: 1,

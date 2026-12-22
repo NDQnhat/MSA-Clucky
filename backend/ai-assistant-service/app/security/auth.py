@@ -4,7 +4,7 @@ import jwt
 from fastapi import Header, HTTPException, status
 import redis.asyncio as redis_async
 
-from app.config import get_settings
+from app.config import get_settings, validate_jwt_secret
 
 VALID_ROLES = {"CUSTOMER", "STAFF", "STORE_MANAGER", "ADMIN"}
 _redis_client: Optional[redis_async.Redis] = None
@@ -23,6 +23,29 @@ def get_redis() -> redis_async.Redis:
             socket_timeout=2,
         )
     return _redis_client
+
+
+async def redis_health() -> bool:
+    try:
+        r = get_redis()
+        return bool(await r.ping())
+    except Exception:
+        return False
+
+
+async def close_redis() -> None:
+    global _redis_client
+    client = _redis_client
+    _redis_client = None
+    if client is not None:
+        try:
+            aclose = getattr(client, "aclose", None)
+            if callable(aclose):
+                await aclose()
+            else:
+                await client.close()
+        except Exception:
+            pass
 
 
 @dataclass(frozen=True)
@@ -85,6 +108,14 @@ async def resolve_optional_actor(authorization: Optional[str] = Header(default=N
         return GUEST_ACTOR
 
     settings = get_settings()
+    try:
+        validate_jwt_secret(settings.jwt_secret)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service misconfigured",
+        ) from exc
+
     try:
         claims = jwt.decode(
             token,

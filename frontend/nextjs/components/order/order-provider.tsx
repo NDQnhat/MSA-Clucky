@@ -218,10 +218,10 @@ interface OrderContextValue {
     action: DemoAction,
   ) => { ok: boolean; message: string };
   addItem: (item: CartItem) => Promise<boolean>;
-  updateQuantity: (id: string, delta: number) => void;
-  updateNote: (id: string, note: string) => void;
+  updateQuantity: (id: string, delta: number) => Promise<boolean>;
+  updateNote: (id: string, note: string) => Promise<boolean>;
   removeItem: (id: string) => void;
-  clearCart: () => void;
+  clearCart: () => Promise<boolean>;
   createOrder: (payload: CreateOrderPayload, idempotencyKey: string) => Promise<BackendOrder>;
   placeDemoOrder: (order: Order) => void;
   cancelOrder: (id: string, reason: string) => Promise<void>;
@@ -235,6 +235,8 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
   const session = useSession();
   const userId = session.user?.userId;
   const { errorMessage, locale } = useLocaleTools();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
   const [workspace, setSnapshot] = useState<{
     items: CartItem[];
     orders: Order[];
@@ -314,7 +316,7 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
       });
     }).catch(() => { catalogForImages.current = null; });
     return () => { active = false; };
-  }, [workspace.orders, workspace.items, setWorkspace]);
+  }, [workspace.orders, workspace.items, setWorkspace, locale]);
 
   const mutateCart = useCallback(async (
     request: () => Promise<BackendCartDto>,
@@ -360,7 +362,7 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
         }
       }
       setOrdersError(null);
-      const serverOrders = collected.map((be) => mapBackendOrderToOrder(be, storesListRef.current, locale));
+      const serverOrders = collected.map((be) => mapBackendOrderToOrder(be, storesListRef.current, localeRef.current));
       setWorkspace((prev) => ({
         ...prev,
         orders: serverOrders,
@@ -368,7 +370,7 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
     } catch (error) {
       if (revision === getSessionState().revision) setOrdersError(error);
     }
-  }, [setWorkspace, locale]);
+  }, [setWorkspace]);
 
   useEffect(() => {
     if (!ready) return;
@@ -377,8 +379,9 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
       if (!active || !cartDto || !Array.isArray(cartDto.items)) return;
       setWorkspace((prev) => ({ ...prev, items: mapBackendCart(cartDto, prev.items) }));
     }).catch(() => {});
+    if (userId) void refreshOrders();
     return () => { active = false; };
-  }, [locale, ready, setWorkspace]);
+  }, [locale, ready, userId, setWorkspace, refreshOrders]);
 
   useEffect(() => {
     if (!session.ready || session.error) return;
@@ -396,10 +399,13 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
           if (!guestSession || cancelled) return;
           try {
             await cartApi.mergeCart(guestSession);
-            localStorage.removeItem("clucky_guest_session_id");
-            localStorage.removeItem(storageKey);
           } catch (error) {
             if (!cancelled) setCartError(error);
+          } finally {
+            try {
+              localStorage.removeItem("clucky_guest_session_id");
+              localStorage.removeItem(storageKey);
+            } catch {}
           }
         };
         if (navigator.locks) await navigator.locks.request("clucky-customer-cart-merge", merge);
@@ -433,25 +439,23 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateQuantity = useCallback(
-    (id: string, delta: number) => {
-      void mutateCart(() => {
+    (id: string, delta: number) =>
+      mutateCart(() => {
         const item = workspaceRef.current.items.find((entry) => entry.id === id);
         if (!item?.itemKey) throw { code: "RESOURCE_NOT_FOUND" };
         const quantity = item.quantity + delta;
         return quantity > 0 ? cartApi.updateItem(item.itemKey, quantity) : cartApi.removeItem(item.itemKey);
-      });
-    },
+      }),
     [mutateCart],
   );
 
   const updateNote = useCallback(
-    (id: string, note: string) => {
-      void mutateCart(() => {
+    (id: string, note: string) =>
+      mutateCart(() => {
         const item = workspaceRef.current.items.find((entry) => entry.id === id);
         if (!item?.itemKey) throw { code: "RESOURCE_NOT_FOUND" };
         return cartApi.updateItem(item.itemKey, item.quantity, note);
-      });
-    },
+      }),
     [mutateCart],
   );
 
@@ -466,9 +470,10 @@ export function OrderProvider({ children }: { children: React.ReactNode }) {
     [mutateCart],
   );
 
-  const clearCart = useCallback(() => {
-    void mutateCart(cartApi.clearCart);
-  }, [mutateCart]);
+  const clearCart = useCallback(
+    () => mutateCart(cartApi.clearCart),
+    [mutateCart],
+  );
 
   const placeDemoOrder = useCallback(
     (order: Order) => {

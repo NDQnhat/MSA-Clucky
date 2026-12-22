@@ -49,9 +49,9 @@ export function CheckoutAddress({ value, onSelect }: { value: Address; onSelect:
       </Select.Root>
     </div>}
     {failed && <div role="alert" className={styles.status}><p>{t("loadError")}</p><button className={styles.action} type="button" onClick={() => setReload(count => count + 1)}><RefreshCw size={16} />{t("retry")}</button></div>}
-    <button className={`${styles.action} ${addresses.length === 0 ? styles.primaryAction : ""}`} type="button" disabled={!addressBookReady} onClick={() => setEditing(true)}><Plus size={18} aria-hidden="true" />{t("newAddress")}</button>
+    <button className={`${styles.action} ${addresses.length === 0 ? styles.primaryAction : ""}`} type="button" disabled={!userId || loading} onClick={() => setEditing(true)}><Plus size={18} aria-hidden="true" />{t("newAddress")}</button>
     {editing && <AddressDialog checkout initial={{ ...emptyAddress, receiverName: value.receiverName, phone: value.phone }} onClose={() => setEditing(false)} onSave={async address => {
-      const saved = await profileApi.saveAddress({ ...address, id: undefined, isDefault: addresses.length === 0 });
+      const saved = await profileApi.saveAddress({ ...address, id: undefined, isDefault: addressBookReady ? addresses.length === 0 : false });
       setLoaded(current => current?.userId === userId ? { userId: current.userId, addresses: [...current.addresses, saved] } : current);
       selectAddress.current(saved);
     }} />}

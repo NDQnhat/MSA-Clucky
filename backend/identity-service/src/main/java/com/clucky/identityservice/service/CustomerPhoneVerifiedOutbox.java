@@ -50,12 +50,25 @@ public class CustomerPhoneVerifiedOutbox {
 
     public CustomerPhoneVerifiedOutbox(JdbcTemplate jdbc, KafkaTemplate<String, String> kafka,
             ObjectMapper mapper, JwtSettings jwt, PlatformTransactionManager manager) {
+        this(jdbc, kafka, mapper, jwt, "", manager);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CustomerPhoneVerifiedOutbox(JdbcTemplate jdbc, KafkaTemplate<String, String> kafka,
+            ObjectMapper mapper, JwtSettings jwt,
+            @org.springframework.beans.factory.annotation.Value("${clucky.security.loyalty-contact-hmac-key:}") String loyaltyContactKey,
+            PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.kafka = kafka;
         this.mapper = mapper;
         // Shared across internal services. Domain separation prevents using this
         // HMAC as a JWT signature or as an OTP verifier.
-        this.phoneKeySecret = jwt.secret().getBytes(StandardCharsets.UTF_8);
+        String effective = (loyaltyContactKey != null && !loyaltyContactKey.isBlank())
+                ? loyaltyContactKey : jwt.secret();
+        this.phoneKeySecret = effective.getBytes(StandardCharsets.UTF_8);
+        if (this.phoneKeySecret.length < 32) {
+            throw new IllegalStateException("Loyalty contact HMAC key must be at least 32 bytes");
+        }
         this.transactions = new TransactionTemplate(manager);
     }
 

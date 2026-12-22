@@ -37,6 +37,11 @@ public class AdminUserService {
 
     @Transactional(readOnly = true)
     public List<AdminUserResponse> listUsers(Role role, Long storeId, String keyword) {
+        return listUsers(role, storeId, keyword, 0, 100);
+    }
+
+    @Transactional(readOnly = true)
+    public List<AdminUserResponse> listUsers(Role role, Long storeId, String keyword, int page, int size) {
         CurrentActor actor = CurrentActor.require();
         boolean admin = actor.role() == Role.ADMIN;
         if (!admin && actor.role() != Role.STORE_MANAGER) {
@@ -45,9 +50,13 @@ public class AdminUserService {
         if (!admin && (actor.storeId() == null || actor.storeId() <= 0)) {
             throw new ApiException(ErrorCode.FORBIDDEN);
         }
-        String normalizedKeyword = keyword == null || keyword.isBlank()
+        if (page < 0 || page > 1000 || size < 1 || size > 200 || (keyword != null && keyword.length() > 255)) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR);
+        }
+        String term = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+        String normalizedKeyword = term.isEmpty()
                 ? null
-                : "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%";
+                : "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
         Specification<User> specification = (root, query, builder) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (role != null) {
@@ -66,13 +75,15 @@ public class AdminUserService {
             }
             if (normalizedKeyword != null) {
                 predicates.add(builder.or(
-                        builder.like(builder.lower(root.get("fullName")), normalizedKeyword),
-                        builder.like(builder.lower(root.get("email")), normalizedKeyword)
+                        builder.like(builder.lower(root.get("fullName")), normalizedKeyword, '!'),
+                        builder.like(builder.lower(root.get("email")), normalizedKeyword, '!'),
+                        builder.like(builder.lower(root.get("loginName")), normalizedKeyword, '!')
                 ));
             }
             return builder.and(predicates.toArray(Predicate[]::new));
         };
-        return users.findAll(specification, Sort.by(Sort.Direction.ASC, "id"))
+        return users.findAll(specification, PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "id")))
+                .getContent()
                 .stream()
                 .map(AdminUserService::toResponse)
                 .toList();

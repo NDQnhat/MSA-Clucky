@@ -43,6 +43,8 @@ public class ReportProjectionService {
     private final ProcessedEventRepository processedEventRepository;
     private final ObjectMapper objectMapper;
     private final String revenueEvent;
+    @Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     public ReportProjectionService(DailyStoreStatsRepository statsRepository,
             OrderProjectionTrackerRepository trackerRepository, ProcessedEventRepository processedEventRepository,
@@ -432,18 +434,28 @@ public class ReportProjectionService {
                     BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, explicitExpired);
         }
         if (itemStatsRepository != null && storeId != null) {
-            BigDecimal cancelledAmount = resolveOptionalAmountUnchecked(payload, "totalAmount").max(BigDecimal.ZERO);
-            statsRepository.upsertBreakdownDelta(
-                    storeId, statDate, 1, cancelledAmount,
-                    BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0);
+            BigDecimal cancelledAmount = resolveOptionalAmount(payload, "totalAmount");
+            BigDecimal safeAmount = cancelledAmount != null ? cancelledAmount.max(BigDecimal.ZERO) : BigDecimal.ZERO;
+            var trackerOpt = trackerRepository.findByOrderId(orderId);
+            boolean alreadyCounted = trackerOpt.map(t -> t.isCancelledCounted() || t.isDeliveryFailedCounted()).orElse(false);
+            if (!alreadyCounted) {
+                statsRepository.upsertBreakdownDelta(
+                        storeId, statDate, 1, safeAmount,
+                        BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0);
+                trackerOpt.ifPresent(t -> {
+                    t.setCancelledCounted(true);
+                    t.setUpdatedAt(Instant.now());
+                });
+            }
         }
     }
 
     @Transactional
     public void handleOrderStatusChanged(DomainEvent event) {
         requireEnabled();
-        if (event == null || event.payload() == null || !"order.status-changed".equals(event.eventType())) {
-            return;
+        validateEvent(event);
+        if (!"order.status-changed".equals(event.eventType())) {
+            throw new IllegalArgumentException("Expected order.status-changed event");
         }
         JsonNode payload = event.payload();
         if (!"DELIVERY_FAILED".equalsIgnoreCase(payload.path("status").asText(""))) {
@@ -451,53 +463,125 @@ public class ReportProjectionService {
         }
         long orderId = positiveId(payload, "orderId");
         Long storeId = payload.hasNonNull("storeId") ? positiveId(payload, "storeId") : null;
+        if (storeId == null) {
+            return;
+        }
+        LocalDate statDate = resolveStatDate(event, payload);
+        BigDecimal explicitAmount = resolveOptionalAmount(payload, "totalAmount");
+        BigDecimal failedAmount = explicitAmount != null ? explicitAmount.max(BigDecimal.ZERO) : BigDecimal.ZERO;
         if (processedEventRepository.claim(event.eventId(), event.eventType(), orderId) == 0) {
             return;
         }
-        if (itemStatsRepository != null && storeId != null) {
-            LocalDate statDate = resolveStatDate(event, payload);
-            BigDecimal failedAmount = resolveOptionalAmountUnchecked(payload, "totalAmount").max(BigDecimal.ZERO);
-            statsRepository.upsertBreakdownDelta(
-                    storeId, statDate, 1, failedAmount,
-                    BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0);
+        if (itemStatsRepository != null) {
+            var trackerOpt = trackerRepository.findByOrderId(orderId);
+            boolean alreadyCounted = trackerOpt.map(t -> t.isCancelledCounted() || t.isDeliveryFailedCounted()).orElse(false);
+            if (!alreadyCounted) {
+                statsRepository.upsertBreakdownDelta(
+                        storeId, statDate, 1, failedAmount,
+                        BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0);
+                trackerOpt.ifPresent(t -> {
+                    t.setDeliveryFailedCounted(true);
+                    t.setUpdatedAt(Instant.now());
+                });
+            }
         }
     }
 
     @Transactional
     public void handleRefundProcessed(DomainEvent event) {
         requireEnabled();
-        if (event == null || event.payload() == null || !"refund.processed".equals(event.eventType())) {
-            return;
+        validateEvent(event);
+        if (!"refund.processed".equals(event.eventType())) {
+            throw new IllegalArgumentException("Expected refund.processed event");
         }
         JsonNode payload = event.payload();
         long orderId = positiveId(payload, "orderId");
-        if (processedEventRepository.claim(event.eventId(), event.eventType(), orderId) == 0) {
+        BigDecimal explicitAmount = resolveOptionalAmount(payload, "amount");
+        BigDecimal refundAmount = explicitAmount != null ? explicitAmount.max(BigDecimal.ZERO) : BigDecimal.ZERO;
+        if (refundAmount.signum() <= 0) {
             return;
         }
         var trackerOpt = trackerRepository.findByOrderId(orderId);
         if (trackerOpt.isEmpty() || !trackerOpt.get().isContributed() || trackerOpt.get().getStoreId() == 0) {
+            // Do not claim eventId yet if we cannot persist pending refund; queue durably when JDBC is present.
+            if (jdbcTemplate != null) {
+                try {
+                    jdbcTemplate.update(
+                            "INSERT INTO review_report_service.pending_refund_events (event_id, order_id, payload) VALUES (?, ?, CAST(? AS jsonb)) ON CONFLICT (event_id) DO NOTHING",
+                            event.eventId(), orderId, objectMapper.writeValueAsString(payload));
+                } catch (Exception ex) {
+                    throw new IllegalStateException("Failed to persist pending refund event", ex);
+                }
+            } else {
+                throw new IllegalStateException("Order not yet contributed for refund event " + event.eventId());
+            }
             return;
         }
-        var tracker = trackerOpt.get();
-        BigDecimal refundAmount = resolveOptionalAmountUnchecked(payload, "amount").max(BigDecimal.ZERO);
-        if (refundAmount.signum() <= 0) {
+        if (processedEventRepository.claim(event.eventId(), event.eventType(), orderId) == 0) {
             return;
         }
-        BigDecimal deductibleRevenue = refundAmount.min(nonNull(tracker.getRevenueAmount()));
-        BigDecimal deductibleTransfer = refundAmount.min(nonNull(tracker.getTransferAmount()));
-        if (deductibleRevenue.signum() > 0 || deductibleTransfer.signum() > 0) {
+        applyRefundToTracker(trackerOpt.get(), refundAmount);
+    }
+
+    private void drainPendingRefunds(OrderProjectionTracker tracker) {
+        if (jdbcTemplate == null || tracker == null || !tracker.isContributed() || tracker.getStoreId() == 0) {
+            return;
+        }
+        var rows = jdbcTemplate.queryForList(
+                "SELECT event_id, payload::text AS payload FROM review_report_service.pending_refund_events WHERE order_id = ? ORDER BY created_at ASC FOR UPDATE SKIP LOCKED",
+                tracker.getOrderId());
+        for (var row : rows) {
+            String eventId = String.valueOf(row.get("event_id"));
+            String payloadJson = String.valueOf(row.get("payload"));
+            try {
+                JsonNode payload = objectMapper.readTree(payloadJson);
+                BigDecimal amt = resolveOptionalAmount(payload, "amount");
+                if (amt != null && amt.signum() > 0
+                        && processedEventRepository.claim(eventId, "refund.processed", tracker.getOrderId()) > 0) {
+                    applyRefundToTracker(tracker, amt);
+                }
+                jdbcTemplate.update("DELETE FROM review_report_service.pending_refund_events WHERE event_id = ?", eventId);
+            } catch (Exception ignored) {
+                // Keep pending row for retry/inspection rather than silently dropping.
+            }
+        }
+    }
+
+    private void applyRefundToTracker(OrderProjectionTracker tracker, BigDecimal refundAmount) {
+        BigDecimal remainingRevenue = nonNull(tracker.getRevenueAmount());
+        BigDecimal remainingCod = nonNull(tracker.getCodAmount());
+        BigDecimal remainingTransfer = nonNull(tracker.getTransferAmount());
+        BigDecimal deductibleRevenue = refundAmount.min(remainingRevenue);
+
+        boolean codPrimary = "COD".equalsIgnoreCase(tracker.getPaymentMethod())
+                || "CASH".equalsIgnoreCase(tracker.getPaymentMethod());
+        BigDecimal deductibleCod;
+        BigDecimal deductibleTransfer;
+        if (codPrimary) {
+            deductibleCod = refundAmount.min(remainingCod);
+            deductibleTransfer = refundAmount.subtract(deductibleCod).max(BigDecimal.ZERO).min(remainingTransfer);
+        } else {
+            deductibleTransfer = refundAmount.min(remainingTransfer);
+            deductibleCod = refundAmount.subtract(deductibleTransfer).max(BigDecimal.ZERO).min(remainingCod);
+        }
+
+        if (deductibleRevenue.signum() > 0 || deductibleCod.signum() > 0 || deductibleTransfer.signum() > 0) {
             statsRepository.upsertStatsDelta(
                     tracker.getStoreId(), tracker.getStatDate(), 0,
-                    deductibleRevenue.negate(), BigDecimal.ZERO, deductibleTransfer.negate());
-            BigDecimal deductibleReconciled = refundAmount.min(nonNull(tracker.getReconciledTransferAmount()));
-            if (deductibleReconciled.signum() > 0) {
+                    deductibleRevenue.negate(), deductibleCod.negate(), deductibleTransfer.negate());
+            BigDecimal deductibleReconciled = deductibleTransfer.min(nonNull(tracker.getReconciledTransferAmount()));
+            BigDecimal remainingAfterRec = deductibleTransfer.subtract(deductibleReconciled).max(BigDecimal.ZERO);
+            BigDecimal deductiblePending = remainingAfterRec.min(nonNull(tracker.getPendingReconciliationAmount()));
+            if (deductibleReconciled.signum() > 0 || deductiblePending.signum() > 0) {
                 statsRepository.upsertReconciliationDelta(
                         tracker.getStoreId(), tracker.getStatDate(),
-                        deductibleReconciled.negate(), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
+                        deductibleReconciled.negate(), deductiblePending.negate(), BigDecimal.ZERO, BigDecimal.ZERO);
                 tracker.setReconciledTransferAmount(nonNull(tracker.getReconciledTransferAmount()).subtract(deductibleReconciled));
+                tracker.setPendingReconciliationAmount(nonNull(tracker.getPendingReconciliationAmount()).subtract(deductiblePending));
             }
-            tracker.setRevenueAmount(nonNull(tracker.getRevenueAmount()).subtract(deductibleRevenue));
-            tracker.setTransferAmount(nonNull(tracker.getTransferAmount()).subtract(deductibleTransfer));
+            tracker.setRevenueAmount(remainingRevenue.subtract(deductibleRevenue));
+            tracker.setCodAmount(remainingCod.subtract(deductibleCod));
+            tracker.setTransferAmount(remainingTransfer.subtract(deductibleTransfer));
             tracker.setUpdatedAt(Instant.now());
         }
     }

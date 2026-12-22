@@ -64,6 +64,12 @@ public class OrderProjectionTracker {
     @Column(name = "items_contributed", nullable = false)
     private boolean itemsContributed = false;
 
+    @Column(name = "cancelled_counted", nullable = false)
+    private boolean cancelledCounted = false;
+
+    @Column(name = "delivery_failed_counted", nullable = false)
+    private boolean deliveryFailedCounted = false;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt = Instant.now();
 
@@ -226,6 +232,22 @@ public class OrderProjectionTracker {
 
     public void setItemsContributed(boolean itemsContributed) {
         this.itemsContributed = itemsContributed;
+    }
+
+    public boolean isCancelledCounted() {
+        return cancelledCounted;
+    }
+
+    public void setCancelledCounted(boolean cancelledCounted) {
+        this.cancelledCounted = cancelledCounted;
+    }
+
+    public boolean isDeliveryFailedCounted() {
+        return deliveryFailedCounted;
+    }
+
+    public void setDeliveryFailedCounted(boolean deliveryFailedCounted) {
+        this.deliveryFailedCounted = deliveryFailedCounted;
     }
 
     public Instant getCreatedAt() {

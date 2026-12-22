@@ -28,6 +28,8 @@ public class RefreshTokenService {
     private final AuthProperties authProperties;
     @org.springframework.beans.factory.annotation.Autowired
     private AuthSessionService authSessions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
     public RefreshTokenService(
             RefreshTokenRepository refreshTokenRepository,
@@ -92,11 +94,9 @@ public class RefreshTokenService {
         }
 
         if (Boolean.TRUE.equals(storedToken.getRevoked())) {
-            // Replay attack: revoke the compromised session ID immediately in Redis!
-            if (claims.sid() != null && !claims.sid().isBlank()) {
-                sessionRevocationService.revokeSession(claims.sid(),
-                        authProperties.refreshTtl().plus(authProperties.accessTtl()).plusMinutes(1));
-            }
+            // Replay attack: revoke in both Redis and DB inside REQUIRES_NEW so throwing
+            // TOKEN_REVOKED does not roll back the revocation marker.
+            revokeReplay(user.getId(), claims.sid(), storedToken.getSessionId());
             throw new ApiException(ErrorCode.TOKEN_REVOKED);
         }
 
@@ -164,6 +164,40 @@ public class RefreshTokenService {
                 authProperties.refreshTtl().plus(authProperties.accessTtl()).plusMinutes(1));
         if (authSessions != null) authSessions.revokeAll(userId, "ACCOUNT_RESET");
         refreshTokenRepository.revokeAllForUser(userId);
+    }
+
+    private void revokeReplay(Long userId, String claimSid, String storedSid) {
+        java.time.Duration ttl = authProperties.refreshTtl().plus(authProperties.accessTtl()).plusMinutes(1);
+        String effectiveSid = (claimSid != null && !claimSid.isBlank()) ? claimSid : storedSid;
+        if (effectiveSid != null && !effectiveSid.isBlank()) {
+            sessionRevocationService.revokeSession(effectiveSid, ttl);
+        } else {
+            sessionRevocationService.revokeAllUserSessions(userId, Instant.now(), ttl);
+        }
+        Runnable dbRevoke = () -> {
+            if (effectiveSid != null && !effectiveSid.isBlank()) {
+                if (authSessions != null && storedSid != null) {
+                    try {
+                        authSessions.revoke(userId, effectiveSid, userId, "TOKEN_REPLAY");
+                    } catch (ApiException absent) {
+                        if (absent.getCode() != ErrorCode.RESOURCE_NOT_FOUND) throw absent;
+                        refreshTokenRepository.revokeAllForSession(effectiveSid);
+                    }
+                } else {
+                    refreshTokenRepository.revokeAllForSession(effectiveSid);
+                }
+            } else {
+                if (authSessions != null) authSessions.revokeAll(userId, "TOKEN_REPLAY");
+                refreshTokenRepository.revokeAllForUser(userId);
+            }
+        };
+        if (transactionManager != null) {
+            var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+            tx.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            tx.executeWithoutResult(status -> dbRevoke.run());
+        } else {
+            dbRevoke.run();
+        }
     }
 
     public static String hash(String input) {

@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class InventoryVersionTest {
     @Test
-    void requiresCurrentAdminVersionWithoutChangingLegacyBranchPayloads() {
+    void requiresCurrentVersionForAllRoles() {
         try {
             authenticate("ADMIN");
             assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(ApiException.class,
@@ -22,7 +22,11 @@ class InventoryVersionTest {
                     () -> InventoryService.checkAdminVersion(2L, 1L)).getCode());
             assertDoesNotThrow(() -> InventoryService.checkAdminVersion(2L, 2L));
             authenticate("STAFF");
-            assertDoesNotThrow(() -> InventoryService.checkAdminVersion(2L, null));
+            assertEquals(ErrorCode.VALIDATION_ERROR, assertThrows(ApiException.class,
+                    () -> InventoryService.checkAdminVersion(2L, null)).getCode());
+            assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(ApiException.class,
+                    () -> InventoryService.checkAdminVersion(2L, 1L)).getCode());
+            assertDoesNotThrow(() -> InventoryService.checkAdminVersion(2L, 2L));
         } finally {
             SecurityContextHolder.clearContext();
         }

@@ -274,12 +274,14 @@ public class PrintedVoucherService {
                 .toList();
     }
 
-    @Transactional(readOnly = true)
+    private static final int MAX_BATCH_PDF_REPRINTS = 5;
+
+    @Transactional
     public BatchPdfResult exportBatchPdf(Long batchId) {
         return exportBatchPdf(batchId, "vi");
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public BatchPdfResult exportBatchPdf(Long batchId, String lang) {
         if (batchId == null || batchId <= 0) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
@@ -294,6 +296,7 @@ public class PrintedVoucherService {
                 FROM promotion_service.voucher_print_batches b
                 JOIN promotion_service.vouchers v ON v.id = b.campaign_id
                 WHERE b.id = ?
+                FOR UPDATE OF b
                 """, resolvedLang, batchId);
         if (batchRows.isEmpty()) {
             throw new ResourceNotFoundException("Không tìm thấy lô in #" + batchId);
@@ -303,6 +306,11 @@ public class PrintedVoucherService {
 
         if ("REVOKED".equals(batch.get("status"))) {
             throw new ConflictException("Lô phiếu đã bị thu hồi, không thể xuất PDF");
+        }
+        int exportCount = batch.get("export_count") == null ? 0 : ((Number) batch.get("export_count")).intValue();
+        if (actor.role() != Role.ADMIN && exportCount >= MAX_BATCH_PDF_REPRINTS) {
+            throw new ConflictException("Lô phiếu đã đạt giới hạn xuất PDF (" + MAX_BATCH_PDF_REPRINTS
+                    + " lần). Vui lòng liên hệ quản trị viên.");
         }
 
         var tickets = jdbc.queryForList("""
@@ -354,6 +362,22 @@ public class PrintedVoucherService {
                 resolvedLang
         );
         byte[] pdfBytes = pdfExport.renderBatchPdf(model);
+        int nextExportCount = exportCount + 1;
+        jdbc.update("""
+                UPDATE promotion_service.voucher_print_batches
+                SET export_count = ?, last_exported_at = now()
+                WHERE id = ?
+                """, nextExportCount, batchId);
+        Map<String, Object> exportDetail = new LinkedHashMap<>();
+        exportDetail.put("batchId", batchId);
+        exportDetail.put("batchCode", batch.get("batch_code"));
+        exportDetail.put("storeId", storeId);
+        exportDetail.put("quantity", renderItems.size());
+        exportDetail.put("exportCount", nextExportCount);
+        exportDetail.put("count", nextExportCount);
+        audit.record(actor.userId(), actor.role().name(), storeId,
+                "VOUCHER_PRINT_BATCH_PDF_EXPORTED", "VOUCHER_PRINT_BATCH", batchId,
+                Map.of("count", exportCount), exportDetail);
         return new BatchPdfResult((String) batch.get("batch_code"), pdfBytes);
     }
 
@@ -970,15 +994,19 @@ public class PrintedVoucherService {
         }
     }
 
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> RATE_LIMIT_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "local c = redis.call('INCR', KEYS[1]); "
+                            + "if c == 1 or redis.call('TTL', KEYS[1]) == -1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; "
+                            + "return c;",
+                    Long.class);
+
     private void limitAttempts(long actorId) {
         try {
             String key = "clucky:voucher:attempt:" + actorId;
-            Long count = redis.opsForValue().increment(key);
+            Long count = redis.execute(RATE_LIMIT_SCRIPT, List.of(key), "60");
             if (count == null) {
                 throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
-            }
-            if (count == 1) {
-                redis.expire(key, Duration.ofMinutes(1));
             }
             if (count > 30) {
                 throw new ApiException(ErrorCode.TOO_MANY_REQUESTS);

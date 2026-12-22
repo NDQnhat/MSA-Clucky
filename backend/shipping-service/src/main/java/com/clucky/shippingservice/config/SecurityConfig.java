@@ -33,8 +33,12 @@ import org.springframework.security.web.access.AccessDeniedHandler;
 public class SecurityConfig {
     @Bean
     JwtDecoder jwtDecoder(JwtSettings settings, StringRedisTemplate redis) {
-        byte[] key = settings.secret() == null ? new byte[0] : settings.secret().getBytes(StandardCharsets.UTF_8);
-        if (key.length < 32 || settings.secret().startsWith("change-") || settings.secret().contains("replace-")) {
+        String secret = settings.secret() == null ? "" : settings.secret();
+        byte[] key = secret.getBytes(StandardCharsets.UTF_8);
+        String lower = secret.toLowerCase(java.util.Locale.ROOT);
+        if (key.length < 32 || lower.startsWith("change-") || lower.contains("change-me")
+                || lower.contains("replace-") || lower.contains("example")
+                || lower.contains("placeholder") || lower.contains("clucky-dev-secret")) {
             throw new IllegalStateException("Configure a strong JWT_SECRET with at least 32 bytes");
         }
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(new SecretKeySpec(key, "HmacSHA256"))

@@ -39,7 +39,7 @@ public class CorrelationIdFilter implements WebFilter {
             return chain.filter(exchange.mutate().request(request -> request.headers(headers -> {
                 headers.set(HEADER, correlationId);
                 headers.remove("X-User-Id");
-                headers.remove("X-Role");
+                headers.remove("X-User-Role");
                 headers.remove("X-Store-Id");
             })).build()).doFinally(signal -> {
                 if (signal == SignalType.CANCEL) { completion.accept("cancelled"); }

@@ -300,8 +300,8 @@ class CheckoutRegressionTest {
         });
         OutboxEvent outbox = new OutboxEvent("event-1", "Order", "CLU-1", "order.created", "order.created", "{}");
         outbox.setId(1L);
-        when(repository.findById(1L)).thenReturn(Optional.of(outbox));
-        when(repository.findTop50ByStatusOrderByCreatedAtAsc("PENDING")).thenReturn(List.of(outbox));
+        when(repository.findByIdForUpdateSkipLocked(1L)).thenReturn(Optional.of(outbox));
+        when(repository.findDuePendingIds()).thenReturn(List.of(1L));
         DomainEvent event = mock(DomainEvent.class);
         ProducerRecord<String, String> record = new ProducerRecord<>("order.created", "CLU-1", "{}");
         when(mapper.fromJson("{}", "order.created")).thenReturn(event);
@@ -313,6 +313,7 @@ class CheckoutRegressionTest {
         processor.onOrderEventCreated(new OrderEventPublisher.OutboxEventCreatedEvent(1L, "order.created", "CLU-1"));
         assertEquals("PENDING", outbox.getStatus());
         assertEquals(1, outbox.getRetryCount());
+        assertTrue(outbox.getNextAttemptAt().isAfter(outbox.getCreatedAt()));
         processor.pollPendingOutboxEvents();
         assertEquals("PROCESSED", outbox.getStatus());
         assertEquals("event-1", outbox.getEventId());

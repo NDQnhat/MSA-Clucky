@@ -64,6 +64,26 @@ class InternalServiceSecurityTest {
                 .andExpect(status().isForbidden());
         mvc.perform(get("/internal/loyalty/not-an-authorized-operation").header("Authorization", "Bearer " + token("INTERNAL_SERVICE", "promotion-loyalty-service", 60, SECRET, "test-api")))
                 .andExpect(status().isForbidden());
+        mvc.perform(post("/api/orders/1/counter-payment-session")
+                        .header("Authorization", "Bearer " + token("INTERNAL_SERVICE", "payment-service", 60, SECRET, "test-api")))
+                .andExpect(status().isOk());
+        for (String role : List.of("CUSTOMER", "ADMIN")) {
+            mvc.perform(post("/api/orders/1/counter-payment-session")
+                            .header("Authorization", "Bearer " + token(role, "payment-service", 60, SECRET, "test-api")))
+                    .andExpect(status().isForbidden());
+        }
+        mvc.perform(post("/api/orders/1/counter-payment-session")
+                        .header("Authorization", "Bearer " + token("INTERNAL_SERVICE", "unrelated-service", 60, SECRET, "test-api")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void weakJwtSecretsAreRejected() {
+        for (String weak : List.of("short", "change-me-".repeat(4), "replace-this-".repeat(3),
+                "example-secret-".repeat(3), "placeholder-key-".repeat(3), "clucky-dev-secret-".repeat(2))) {
+            assertThrows(IllegalStateException.class, () -> SecurityConfig.validateJwtSecret(weak));
+        }
+        assertDoesNotThrow(() -> SecurityConfig.validateJwtSecret(SECRET));
     }
 
     @Test
@@ -99,6 +119,6 @@ class InternalServiceSecurityTest {
 
     @RestController
     static class ProbeController {
-        @RequestMapping({"/internal/loyalty/**", "/internal/orders/**"}) String probe() { return "ok"; }
+        @RequestMapping({"/internal/loyalty/**", "/internal/orders/**", "/api/orders/*/counter-payment-session"}) String probe() { return "ok"; }
     }
 }

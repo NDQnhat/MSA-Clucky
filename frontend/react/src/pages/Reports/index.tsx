@@ -119,6 +119,7 @@ export const ReportsPage: React.FC = () => {
   const [itemReport, setItemReport] = useState<ItemRevenueReportResponse | null>(null);
   const [stores, setStores] = useState<Store[]>([]);
   const [storeError, setStoreError] = useState('');
+  const [itemReportError, setItemReportError] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [exportingFormat, setExportingFormat] = useState<'xlsx' | 'pdf' | null>(null);
@@ -181,6 +182,7 @@ export const ReportsPage: React.FC = () => {
     if (loadedScope.current !== scope) { setReport(null); setLoading(true); }
     loadedScope.current = scope;
     setLoadError('');
+    setItemReportError('');
     setReport(null);
 
     Promise.all([
@@ -204,7 +206,16 @@ export const ReportsPage: React.FC = () => {
           },
           controller.signal
         )
-        .catch(() => null),
+        .catch((failure: unknown) => {
+          if (!controller.signal.aborted) {
+            setItemReportError(
+              t('admin:ui.itemReportLoadError', {
+                detail: getErrorMessage(failure, getBrowserLocale()),
+              })
+            );
+          }
+          return null;
+        }),
       storesApi.list(isAdmin ? false : undefined, controller.signal).then(result => {
         if (!controller.signal.aborted) setStoreError('');
         return result;
@@ -686,6 +697,7 @@ export const ReportsPage: React.FC = () => {
       )}
 
       {storeError && <Alert type="warning" showIcon message={t("admin:ui.unableToLoadTheBranchList")} description={storeError} style={{ marginBottom: 16 }} />}
+      {itemReportError && <Alert type="warning" showIcon message={itemReportError} style={{ marginBottom: 16 }} />}
       {report && !report.projectionActive && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={t("admin:ui.newRevenueRecognitionIsPausedOnlyStoredHistorical")} />}
       {report && <Typography.Paragraph type="secondary">{t('business:reportLive.basis')} · {report.lastUpdatedAt ? date(report.lastUpdatedAt, { hour: '2-digit', minute: '2-digit' }) : '—'}</Typography.Paragraph>}
 

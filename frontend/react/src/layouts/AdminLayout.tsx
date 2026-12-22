@@ -53,6 +53,7 @@ const routeBreadcrumbMap: Record<string, string> = {
   "/admin/transfers": "admin:nav.transfers",
   "/admin/legal": "legal:nav",
   "/admin/sessions": "accounts:deviceSessions.myTitle",
+  "/admin/change-password": "accounts:changePassword",
 };
 
 export const AdminLayout: React.FC = () => {
@@ -170,12 +171,6 @@ export const AdminLayout: React.FC = () => {
       onClick: () => navigate("/admin/transfers"),
     },
     {
-      key: "staff-orders",
-      icon: <ShopOutlined />,
-      label: t("admin:nav.shiftOrders"),
-      onClick: () => navigate("/admin/staff/orders"),
-    },
-    {
       key: "reviews",
       icon: <CommentOutlined />,
       label: t("admin:breadcrumb.reviews"),
@@ -232,7 +227,7 @@ export const AdminLayout: React.FC = () => {
 
   const roleLabelMap: Record<string, { label: string; color: string }> = {
     ADMIN: { label: t("admin:roles.hqAdmin"), color: "#8F1216" },
-    STORE_MANAGER: { label: t("admin:nav.stores"), color: "#C9A227" },
+    STORE_MANAGER: { label: t("admin:roles.manager"), color: "#C9A227" },
     STAFF: { label: t("admin:roles.staff"), color: "#1E7A46" },
   };
 

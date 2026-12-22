@@ -1,23 +1,53 @@
 from functools import lru_cache
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_WEAK_SECRET_MARKERS = (
+    "change-me",
+    "replace-",
+    "example",
+    "placeholder",
+    "clucky-dev-secret",
+)
+
+
+def validate_jwt_secret(secret: str) -> None:
+    value = (secret or "").strip()
+    if len(value.encode("utf-8")) < 32:
+        raise ValueError("JWT_SECRET must be at least 32 bytes")
+    lowered = value.lower()
+    for marker in _WEAK_SECRET_MARKERS:
+        if marker in lowered:
+            raise ValueError(f"JWT_SECRET must not contain placeholder or dev secret marker: {marker}")
+
+
+def validate_postgres_password(password: str) -> None:
+    value = (password or "").strip()
+    if not value:
+        raise ValueError("POSTGRES_PASSWORD must be configured")
+    lowered = value.lower()
+    for marker in _WEAK_SECRET_MARKERS:
+        if marker in lowered:
+            raise ValueError(f"POSTGRES_PASSWORD must not contain placeholder or dev secret marker: {marker}")
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    environment: str = "production"
     server_port: int = 8080
 
     postgres_host: str = "postgres"
     postgres_port: int = 5432
     postgres_user: str = "clucky"
-    postgres_password: str = "change-me"
+    postgres_password: str = ""
     db_name: str = "clucky"
 
     redis_host: str = "redis"
     redis_port: int = 6379
     redis_password: str = ""
 
-    jwt_secret: str = "clucky-dev-secret-jwt-key-2026-auth-token-32bytes-min"
+    jwt_secret: str = ""
     jwt_issuer: str = "clucky-identity"
     jwt_audience: str = "clucky-api"
 
@@ -40,7 +70,26 @@ class Settings(BaseSettings):
     max_input_chars: int = 800
     max_history_turns: int = 10
     history_ttl_seconds: int = 86400
+    guest_history_ttl_seconds: int = 3600
+    max_history_bytes: int = 16384
     embedding_dim: int = 768
+    vector_min_similarity: float = 0.35
+
+    def validate_runtime_secrets(self) -> None:
+        validate_postgres_password(self.postgres_password)
+        validate_jwt_secret(self.jwt_secret)
+
+    @model_validator(mode="after")
+    def _validate_secrets(self) -> "Settings":
+        is_test_env = self.environment.strip().lower() == "test"
+        if not is_test_env:
+            self.validate_runtime_secrets()
+        else:
+            if self.postgres_password:
+                validate_postgres_password(self.postgres_password)
+            if self.jwt_secret:
+                validate_jwt_secret(self.jwt_secret)
+        return self
 
     @property
     def postgres_dsn(self) -> str:

@@ -13,7 +13,7 @@ spring:
         - id: identity
           uri: lb://IDENTITY-SERVICE
           predicates:
-            - Path=/api/auth/**,/api/users/**,/api/schedules/**,/api/legal/**
+            - Path=/api/auth/**,/api/users/**,/api/legal/**
         - id: catalog
           uri: lb://CATALOG-STORE-SERVICE
           predicates:

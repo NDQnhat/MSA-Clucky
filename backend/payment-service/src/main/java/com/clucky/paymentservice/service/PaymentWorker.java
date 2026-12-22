@@ -47,7 +47,8 @@ public class PaymentWorker {
         try { receipts.recover(); }
         catch (RuntimeException failure) { LoggerFactory.getLogger(getClass()).warn("event=payment_receipt_recovery_pending"); }
         try {
-            for (Long id : jdbc.queryForList("SELECT payment.id FROM payment_service.payments payment WHERE payment.live_payment AND (EXISTS "
+            for (Long id : jdbc.queryForList("SELECT payment.id FROM payment_service.payments payment "
+                    + "WHERE (payment.live_payment OR (payment.pos_order AND payment.closed_reason='EXPIRED' AND NOT payment.live_payment)) AND (EXISTS "
                     + "(SELECT 1 FROM payment_service.bank_transactions receipt WHERE receipt.candidate_payment_id=payment.id "
                     + "AND receipt.status='PENDING_RECONCILIATION' AND receipt.payment_id IS NULL AND receipt.collection_id IS NULL AND receipt.transfer_direction='in' "
                     + "AND receipt.webhook_fingerprint IS NOT NULL AND receipt.conflict_count=0) OR payment.received_amount <> "

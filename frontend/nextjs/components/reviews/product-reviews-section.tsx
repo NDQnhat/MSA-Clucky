@@ -156,9 +156,11 @@ export function ProductReviewsSection({
                   <div className={styles.reviewAuthorBlock}>
                     <div className={styles.reviewAuthorLine}>
                       <span className={styles.reviewAuthor}>
-                        {t("business.reviews.customerLabel", {
-                          value1: review.customerId,
-                        })}
+                        {review.customerId != null
+                          ? t("business.reviews.customerLabel", {
+                              value1: review.customerId,
+                            })
+                          : t("business.reviews.verifiedCustomer")}
                       </span>
                       <StarDisplay rating={review.rating} size={15} />
                     </div>

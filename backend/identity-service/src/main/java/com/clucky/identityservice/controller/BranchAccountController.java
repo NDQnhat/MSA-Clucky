@@ -5,7 +5,7 @@ import com.clucky.identityservice.dto.BranchAccountData.*;
 import com.clucky.identityservice.exception.ApiException;
 import com.clucky.identityservice.exception.ErrorCode;
 import com.clucky.identityservice.service.BranchAccountService;
-import com.clucky.identityservice.service.OtpService;
+import com.clucky.identityservice.service.InternalHmacVerifier;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.Validator;
@@ -15,19 +15,17 @@ import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.time.Instant;
 
 @RestController
 @RequestMapping("/api/auth")
 public class BranchAccountController {
     private final BranchAccountService service;
-    private final OtpService signatures;
+    private final InternalHmacVerifier signatures;
     private final ObjectMapper mapper;
     private final Validator validator;
     private final AuthProperties authProperties;
-    public BranchAccountController(BranchAccountService service, OtpService signatures, ObjectMapper mapper,
+    public BranchAccountController(BranchAccountService service, InternalHmacVerifier signatures, ObjectMapper mapper,
             Validator validator, AuthProperties authProperties) {
         this.service = service; this.signatures = signatures; this.mapper = mapper; this.validator = validator;
         this.authProperties = authProperties;
@@ -89,19 +87,18 @@ public class BranchAccountController {
     }
 
     private void verify(long storeId, long timestamp, String signature, String body) {
-        if (body.length() > 8192 || timestamp < Instant.now().getEpochSecond() - 120 || timestamp > Instant.now().getEpochSecond() + 30
-                || !MessageDigest.isEqual(signature.getBytes(StandardCharsets.UTF_8),
-                    signatures.verifier("branch-provision-v1:" + storeId + ":" + timestamp + ":" + body).getBytes(StandardCharsets.UTF_8)))
+        long now = Instant.now().getEpochSecond();
+        if (body.length() > 8192 || timestamp < now - 120 || timestamp > now + 30) {
             throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        signatures.verifyAndConsume("X-Branch-Signature", timestamp,
+                "branch-provision-v1:" + storeId + ":" + timestamp + ":" + body, signature);
     }
 
     @PutMapping("/internal/branch-accounts/{storeId}")
     public Pair provision(@PathVariable long storeId, @RequestHeader("X-Branch-Time") long timestamp,
             @RequestHeader("X-Branch-Signature") String signature, @RequestBody String body) {
-        if (body.length() > 8192 || timestamp < Instant.now().getEpochSecond() - 120 || timestamp > Instant.now().getEpochSecond() + 30
-                || !MessageDigest.isEqual(signature.getBytes(StandardCharsets.UTF_8),
-                    signatures.verifier("branch-provision-v1:" + storeId + ":" + timestamp + ":" + body).getBytes(StandardCharsets.UTF_8)))
-            throw new ApiException(ErrorCode.FORBIDDEN);
+        verify(storeId, timestamp, signature, body);
         Provision request;
         try { request = mapper.readValue(body, Provision.class); } catch (Exception failure) { throw new ApiException(ErrorCode.VALIDATION_ERROR); }
         if (!validator.validate(request).isEmpty()) throw new ApiException(ErrorCode.VALIDATION_ERROR);

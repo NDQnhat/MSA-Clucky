@@ -1,8 +1,8 @@
 package com.clucky.paymentservice.service;
 
 import com.clucky.paymentservice.config.JwtSettings;
+import com.clucky.paymentservice.config.SecurityConfig;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -17,7 +17,7 @@ public class OrderCredential {
 
     public OrderCredential(JwtSettings settings) {
         this.settings = settings;
-        this.encoder = new NimbusJwtEncoder(new ImmutableSecret<>(settings.secret().getBytes(StandardCharsets.UTF_8)));
+        this.encoder = new NimbusJwtEncoder(new ImmutableSecret<>(SecurityConfig.validateJwtSecret(settings.secret())));
     }
 
     public String token() {

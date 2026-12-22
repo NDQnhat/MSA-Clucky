@@ -29,7 +29,7 @@ public class InternalCatalogController {
 
     @PostMapping("/validate-items")
     public ResponseEntity<ValidationDto.Response> validateItems(
-            @RequestBody ValidationDto.Request request,
+            @Valid @RequestBody ValidationDto.Request request,
             @RequestParam(name = "lang", required = false) String lang,
             @RequestHeader(value = "Accept-Language", required = false) String acceptLanguage) {
         return ResponseEntity.ok(validationService.validateOrderItems(request, LocaleResolverHelper.resolve(lang, acceptLanguage)));

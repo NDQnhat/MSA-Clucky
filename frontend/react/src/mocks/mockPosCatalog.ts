@@ -13,7 +13,7 @@ export interface PosProductOptionGroup {
 export interface PosProduct {
   id: string;
   name: string;
-  category: "CHICKEN" | "BURGER_RICE" | "COMBO" | "DESSERT_DRINK";
+  category: "CHICKEN" | "BURGER_RICE" | "COMBO" | "DESSERT_DRINK" | "OTHER";
   price: number;
   image: string;
   inStock: boolean;
@@ -250,7 +250,7 @@ export interface BankTransactionItem {
   content: string;
   transactionDate: string;
   referenceCode: string;
-  status: "RECONCILED" | "PENDING_RECONCILIATION" | "UNASSIGNED";
+  status: "RECONCILED" | "PENDING_RECONCILIATION" | "UNASSIGNED" | "LATE_RECEIPT" | "IGNORED";
   orderCode?: string;
   storeId: string;
   storeName: string;

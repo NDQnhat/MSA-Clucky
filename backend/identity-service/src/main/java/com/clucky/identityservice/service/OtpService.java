@@ -49,17 +49,31 @@ public class OtpService {
     private final AuthProperties authProperties;
     private final StringRedisTemplate redis;
     private final byte[] verifierKey;
+    private final byte[] previousVerifierKey;
+    private final byte[] legacyJwtKey;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public OtpService(OtpCodeRepository otpCodeRepository, AuthProperties authProperties, JwtSettings jwtSettings,
             StringRedisTemplate redis) {
+        this(otpCodeRepository, authProperties, jwtSettings, redis, "", "");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public OtpService(OtpCodeRepository otpCodeRepository, AuthProperties authProperties, JwtSettings jwtSettings,
+            StringRedisTemplate redis,
+            @org.springframework.beans.factory.annotation.Value("${clucky.security.otp-hmac-secret:}") String otpSecret,
+            @org.springframework.beans.factory.annotation.Value("${clucky.security.otp-hmac-secret-previous:}") String previousOtpSecret) {
         this.otpCodeRepository = otpCodeRepository;
         this.authProperties = authProperties;
         this.redis = redis;
-        this.verifierKey = jwtSettings.secret() == null ? new byte[0]
+        this.legacyJwtKey = jwtSettings.secret() == null ? new byte[0]
                 : jwtSettings.secret().getBytes(StandardCharsets.UTF_8);
+        this.verifierKey = (otpSecret != null && !otpSecret.isBlank())
+                ? otpSecret.getBytes(StandardCharsets.UTF_8) : this.legacyJwtKey;
+        this.previousVerifierKey = (previousOtpSecret != null && !previousOtpSecret.isBlank())
+                ? previousOtpSecret.getBytes(StandardCharsets.UTF_8) : null;
         if (this.verifierKey.length < 32) {
-            throw new IllegalStateException("OTP verifier requires the configured JWT secret of at least 32 bytes");
+            throw new IllegalStateException("OTP verifier requires a configured secret of at least 32 bytes");
         }
     }
 
@@ -80,7 +94,7 @@ public class OtpService {
 
         OtpCode entity = new OtpCode();
         entity.setIdentifier(identifier);
-        entity.setCodeHash(verifier(rawCode));
+        entity.setCodeHash(verifier(purpose, identifier, rawCode));
         entity.setPurpose(purpose);
         Instant createdAt = Instant.now();
         entity.setExpiresAt(createdAt.plus(authProperties.otpTtl()));
@@ -113,9 +127,7 @@ public class OtpService {
             throw new ApiException(ErrorCode.OTP_EXPIRED);
         }
 
-        String candidate = verifier(rawCode.trim());
-        if (!MessageDigest.isEqual(candidate.getBytes(StandardCharsets.UTF_8),
-                otp.getCodeHash().getBytes(StandardCharsets.UTF_8))) {
+        if (!matches(purpose, identifier, rawCode.trim(), otp.getCodeHash())) {
             throw new ApiException(ErrorCode.INVALID_OTP);
         }
 
@@ -149,12 +161,46 @@ public class OtpService {
         }
     }
 
-    /** Keyed verifier so the stored value cannot be brute-forced from the database alone. */
+    /** Purpose- and identifier-bound keyed verifier so OTP codes cannot be replayed across contexts. */
+    public String verifier(String purpose, String identifier, String rawCode) {
+        String normalizedId = identifier == null ? "" : identifier.trim().toLowerCase(java.util.Locale.ROOT);
+        return hmac(verifierKey, purpose + ":" + normalizedId + ":" + rawCode);
+    }
+
+    /** Verifies current domain-bound hash first, then previous key and legacy unbound jwt.secret hash. */
+    public boolean matches(String purpose, String identifier, String rawCode, String storedHash) {
+        if (storedHash == null || storedHash.isBlank() || rawCode == null) {
+            return false;
+        }
+        byte[] expected = storedHash.getBytes(StandardCharsets.UTF_8);
+        String normalizedId = identifier == null ? "" : identifier.trim().toLowerCase(java.util.Locale.ROOT);
+        String boundMessage = purpose + ":" + normalizedId + ":" + rawCode;
+        if (MessageDigest.isEqual(hmac(verifierKey, boundMessage).getBytes(StandardCharsets.UTF_8), expected)) {
+            return true;
+        }
+        if (previousVerifierKey != null && previousVerifierKey.length >= 32
+                && MessageDigest.isEqual(hmac(previousVerifierKey, boundMessage).getBytes(StandardCharsets.UTF_8), expected)) {
+            return true;
+        }
+        // Compatibility for unexpired OTP rows created before domain-binding/key-separation rollout.
+        if (legacyJwtKey.length >= 32
+                && MessageDigest.isEqual(hmac(legacyJwtKey, rawCode).getBytes(StandardCharsets.UTF_8), expected)) {
+            return true;
+        }
+        return previousVerifierKey != null && previousVerifierKey.length >= 32
+                && MessageDigest.isEqual(hmac(previousVerifierKey, rawCode).getBytes(StandardCharsets.UTF_8), expected);
+    }
+
+    /** Keyed verifier so stored values cannot be brute-forced from the database alone. */
     public String verifier(String rawCode) {
+        return hmac(verifierKey, rawCode);
+    }
+
+    private static String hmac(byte[] key, String input) {
         try {
             Mac mac = Mac.getInstance(HMAC_ALGORITHM);
-            mac.init(new SecretKeySpec(verifierKey, HMAC_ALGORITHM));
-            return HexFormat.of().formatHex(mac.doFinal(rawCode.getBytes(StandardCharsets.UTF_8)));
+            mac.init(new SecretKeySpec(key, HMAC_ALGORITHM));
+            return HexFormat.of().formatHex(mac.doFinal(input.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception failure) {
             throw new IllegalStateException("OTP verifier is unavailable", failure);
         }

@@ -151,7 +151,7 @@ public class KafkaConfig {
             @Value("${clucky.kafka.replicas:1}") int replicas) {
         if (partitions < 1 || replicas < 1) { throw new IllegalArgumentException("Invalid topic settings"); }
         NewTopic[] topics = List.of("order.created", "order.status-changed", "order.completed", "order.cancelled",
-                "payment.confirmed", "payment.failed", "promotion.approved", "audit.recorded").stream()
+                "payment.confirmed", "payment.failed", "refund.processed", "promotion.approved", "audit.recorded").stream()
                 .flatMap(name -> java.util.stream.Stream.of(name, name + ".DLT"))
                 .map(name -> TopicBuilder.name(name).partitions(partitions).replicas(replicas).build())
                 .toArray(NewTopic[]::new);

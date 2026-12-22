@@ -122,9 +122,9 @@ public class IdentityChallenges {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT, Map.of("phone", "ALREADY_VERIFIED"));
         }
         String target = PhoneNumbers.normalize(requestedPhone);
-        ensurePhoneAvailable(user, target);
         otp.limitIssuance("account:" + user.getId(), "PHONE_BIND");
         otp.limitIssuance(target, "PHONE_BIND");
+        ensurePhoneAvailable(user, target);
 
         BridgeOtpClient.Challenge sent = bridge.send(target);
         // Called under an authenticated-user row lock by ProfileController.
@@ -216,11 +216,11 @@ public class IdentityChallenges {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT, Map.of("email", "ALREADY_VERIFIED"));
         }
         String email = normalizedEmail(recipient);
+        otp.limitIssuance("account:" + user.getId(), OtpService.PURPOSE_EMAIL_BIND);
+        otp.limitIssuance(email, OtpService.PURPOSE_EMAIL_BIND);
         if (users.existsByEmail(email) && !email.equals(user.getEmail())) {
             throw new ApiException(ErrorCode.EMAIL_EXISTS);
         }
-        otp.limitIssuance("account:" + user.getId(), OtpService.PURPOSE_EMAIL_BIND);
-        otp.limitIssuance(email, OtpService.PURPOSE_EMAIL_BIND);
         jdbc.update("UPDATE " + EMAIL + " SET used=true WHERE user_id=? AND NOT used", user.getId());
         UUID id = UUID.randomUUID();
         String verifierId = emailIdentifier(id);

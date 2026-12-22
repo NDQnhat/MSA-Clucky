@@ -17,8 +17,17 @@ spring:
     redis:
       host: ${REDIS_HOST}
       port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
+
+clucky:
+  security:
+    jwt:
+      secret: ${JWT_SECRET}
+  shipping:
+    mock:
+      enabled: false
 
 server:
   tomcat:

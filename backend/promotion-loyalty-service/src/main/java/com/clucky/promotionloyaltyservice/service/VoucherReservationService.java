@@ -157,18 +157,32 @@ public class VoucherReservationService {
                         correlationId,number(row, "order_id"));
             return;
         }
-        if (!"RESERVED".equals(row.get("state"))) return;
-        var voucher = repository.findByIdWithLock(number(row, "voucher_id"))
-                .orElseThrow(() -> new ApiException(ErrorCode.VOUCHER_NOT_FOUND));
-        voucher.setReservedCount(Math.subtractExact(voucher.getReservedCount(), 1));
-        if ("COMPLETED".equals(state)) {
-            voucher.setUsedCount(Math.addExact(voucher.getUsedCount(), 1));
-            jdbc.update("INSERT INTO promotion_service.voucher_usages(voucher_id,customer_id,order_id) VALUES (?,?,?)",
-                    voucher.getId(), row.get("customer_id"), number(row, "order_id"));
+        if ("RESERVED".equals(row.get("state"))) {
+            var voucher = repository.findByIdWithLock(number(row, "voucher_id"))
+                    .orElseThrow(() -> new ApiException(ErrorCode.VOUCHER_NOT_FOUND));
+            voucher.setReservedCount(Math.subtractExact(voucher.getReservedCount(), 1));
+            if ("COMPLETED".equals(state)) {
+                voucher.setUsedCount(Math.addExact(voucher.getUsedCount(), 1));
+                jdbc.update("INSERT INTO promotion_service.voucher_usages(voucher_id,customer_id,order_id) VALUES (?,?,?)",
+                        voucher.getId(), row.get("customer_id"), number(row, "order_id"));
+            }
+            jdbc.update("UPDATE promotion_service.voucher_reservations SET state=?,event_id=?,correlation_id=?,updated_at=now() WHERE order_id=?",
+                    state, eventId, correlationId, number(row, "order_id"));
+            repository.saveAndFlush(voucher);
+        } else if ("COMPLETED".equals(row.get("state")) && "RELEASED".equals(state)) {
+            long orderId = number(row, "order_id");
+            var voucher = repository.findByIdWithLock(number(row, "voucher_id"))
+                    .orElseThrow(() -> new ApiException(ErrorCode.VOUCHER_NOT_FOUND));
+            String reversalId = eventId == null ? "cancel-" + orderId : eventId;
+            int count = jdbc.update("UPDATE promotion_service.voucher_usages SET reversed_at=now(),reversal_id=?"
+                    + " WHERE order_id=? AND voucher_instance_id IS NULL AND printed_voucher_id IS NULL AND reversed_at IS NULL",
+                    reversalId, orderId);
+            if (count != 1) throw new ConflictException("Voucher reversal usage mismatch");
+            voucher.setUsedCount(Math.subtractExact(voucher.getUsedCount(), 1));
+            jdbc.update("UPDATE promotion_service.voucher_reservations SET state='RELEASED',event_id=?,correlation_id=?,updated_at=now() WHERE order_id=?",
+                    eventId, correlationId, orderId);
+            repository.saveAndFlush(voucher);
         }
-        jdbc.update("UPDATE promotion_service.voucher_reservations SET state=?,event_id=?,correlation_id=?,updated_at=now() WHERE order_id=?",
-                state, eventId, correlationId, number(row, "order_id"));
-        repository.saveAndFlush(voucher);
     }
 
     private void lockOrder(long orderId) {

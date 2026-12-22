@@ -7,6 +7,8 @@
   "liveTextHint": "Mã chữ chỉ dùng để tích điểm; không thể trừ điểm.",
   "liveQrHint": "Mã QR và mã chữ tự đổi khi hết hạn trong lúc bạn đang ở trang này.",
   "liveCopy": "Sao chép mã",
+  "liveCopied": "Đã sao chép",
+  "liveCopyFailed": "Không thể sao chép tự động. Vui lòng chép mã thủ công.",
   "liveExpiry": "Mã mới sau {seconds} giây",
   "liveOpening": "Đang tạo mã dành riêng cho tài khoản…",
   "liveHidden": "Mã đã được thu hồi khi trang bị ẩn. Mở lại để nhận mã mới.",

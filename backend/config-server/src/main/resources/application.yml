@@ -11,7 +11,10 @@ spring:
 server:
   port: ${SERVER_PORT:8888}
 management:
+  info:
+    env:
+      enabled: false
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info

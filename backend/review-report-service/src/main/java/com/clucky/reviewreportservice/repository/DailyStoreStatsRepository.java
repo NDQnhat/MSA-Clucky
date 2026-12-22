@@ -30,10 +30,10 @@ public interface DailyStoreStatsRepository extends JpaRepository<DailyStoreStats
         VALUES (:storeId, :statDate, :orderCount, :revenue, :codAmount, :transferAmount, now())
         ON CONFLICT (store_id, stat_date)
         DO UPDATE SET
-            order_count = review_report_service.daily_store_stats.order_count + EXCLUDED.order_count,
-            revenue = review_report_service.daily_store_stats.revenue + EXCLUDED.revenue,
-            cod_amount = review_report_service.daily_store_stats.cod_amount + EXCLUDED.cod_amount,
-            transfer_amount = review_report_service.daily_store_stats.transfer_amount + EXCLUDED.transfer_amount,
+            order_count = GREATEST(0, review_report_service.daily_store_stats.order_count + EXCLUDED.order_count),
+            revenue = GREATEST(0, review_report_service.daily_store_stats.revenue + EXCLUDED.revenue),
+            cod_amount = GREATEST(0, review_report_service.daily_store_stats.cod_amount + EXCLUDED.cod_amount),
+            transfer_amount = GREATEST(0, review_report_service.daily_store_stats.transfer_amount + EXCLUDED.transfer_amount),
             updated_at = now()
         """, nativeQuery = true)
     int upsertStatsDelta(

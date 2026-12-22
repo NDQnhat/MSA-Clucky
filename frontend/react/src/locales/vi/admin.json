@@ -1211,7 +1211,18 @@
     "confirmUnlocking": "Xác nhận mở khóa",
     "accountStatusChangedButTheUpdatedDataCould": "Đã đổi trạng thái tài khoản, nhưng chưa tải được dữ liệu mới: {{value1}}",
     "allLoginSessionsForThisAccountWillBe": "Toàn bộ phiên đăng nhập của tài khoản sẽ bị thu hồi.",
-    "thisChangeOnlyAffectsTheSelectedAccountUnlocking": "Thay đổi chỉ áp dụng cho tài khoản đã chọn. Mở khóa không thay thế việc kích hoạt và không tự mở bán chi nhánh."
+    "thisChangeOnlyAffectsTheSelectedAccountUnlocking": "Thay đổi chỉ áp dụng cho tài khoản đã chọn. Mở khóa không thay thế việc kích hoạt và không tự mở bán chi nhánh.",
+    "refundRequestsForBranch": "Yêu cầu hoàn tiền của chi nhánh",
+    "unassignedManager": "Chưa gán quản lý",
+    "ordersTruncatedWarning": "Đang hiển thị {{count}} đơn hàng đầu tiên. Hãy lọc theo ngày hoặc trạng thái để xem các đơn cũ hơn.",
+    "refundLoadError": "Không tải được danh sách yêu cầu hoàn tiền: {{detail}}",
+    "receiptsLoadErrorExport": "Không tải được biên lai quầy khi xuất Excel: {{detail}}",
+    "receiptLoadError": "Không tải được biên lai quầy: {{detail}}",
+    "itemReportLoadError": "Không tải được báo cáo doanh thu theo món: {{detail}}",
+    "inventoryAlertsLoadError": "Không tải được cảnh báo tồn kho: {{detail}}",
+    "reviewSummaryLoadError": "Không tải được tóm tắt đánh giá: {{detail}}",
+    "receiptTrackError": "Không thể cập nhật số lần in hóa đơn: {{detail}}",
+    "selectStoreFirst": "Vui lòng chọn chi nhánh để xem sổ quỹ và giao dịch ngân hàng."
   },
   "system": {
     "notConnected": "Chưa kết nối với hệ thống",

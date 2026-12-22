@@ -1,6 +1,8 @@
 package com.clucky.notificationservice.service;
 
 import com.clucky.notificationservice.config.JwtSettings;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -20,13 +22,21 @@ import java.util.Set;
 public class BranchRecipientClient {
     private final RestClient client;
     private final JwtSettings settings;
+    private final String internalHmacSecret;
 
-    public BranchRecipientClient(@LoadBalanced RestClient.Builder builder, JwtSettings settings) {
+    public BranchRecipientClient(RestClient.Builder builder, JwtSettings settings) {
+        this(builder, settings, "");
+    }
+
+    @Autowired
+    public BranchRecipientClient(@LoadBalanced RestClient.Builder builder, JwtSettings settings,
+            @Value("${clucky.security.internal-hmac-secret:}") String internalHmacSecret) {
         var factory = new org.springframework.http.client.JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(2)).build());
         factory.setReadTimeout(Duration.ofSeconds(3));
         this.client = builder.clone().baseUrl("http://identity-service").requestFactory(factory).build();
         this.settings = settings;
+        this.internalHmacSecret = internalHmacSecret;
     }
 
     public record Account(long id, Long storeId, String role, String login, String status,
@@ -39,7 +49,9 @@ public class BranchRecipientClient {
             throw new IllegalArgumentException("Invalid branch recipient scope");
         }
         try {
-            byte[] secret = settings.secret().getBytes(StandardCharsets.UTF_8);
+            String activeSecret = internalHmacSecret != null && !internalHmacSecret.isBlank()
+                    ? internalHmacSecret : settings.secret();
+            byte[] secret = activeSecret == null ? new byte[0] : activeSecret.getBytes(StandardCharsets.UTF_8);
             if (secret.length < 32) throw new IllegalStateException("Missing branch lookup secret");
             long timestamp = Instant.now().getEpochSecond();
             String message = "branch-provision-v1:" + storeId + ":" + timestamp + ":";

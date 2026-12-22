@@ -14,6 +14,7 @@ import jakarta.persistence.criteria.Predicate;
 import java.util.ArrayList;
 import java.util.List;
 import java.time.Instant;
+import java.util.concurrent.Semaphore;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -26,6 +27,7 @@ public class AuditLogService {
     public static final int MAX_EXPORT_ROWS = 10_000;
     private final AuditLogRepository repository;
     private final AuditMapper mapper;
+    private final Semaphore exportPermits = new Semaphore(2);
 
     public AuditLogService(AuditLogRepository repository, AuditMapper mapper) {
         this.repository = repository;
@@ -45,10 +47,18 @@ public class AuditLogService {
     public byte[] export(AuditLogQuery query) {
         CurrentActor actor = CurrentActor.require();
         if (actor.role() != Role.ADMIN) { throw new AccessDeniedException("Access denied"); }
-        var entries = repository.findAll(specification(actor, query),
-                PageRequest.of(0, MAX_EXPORT_ROWS + 1, Sort.by(Sort.Direction.DESC, "occurredAt", "id")));
-        if (entries.getTotalElements() > MAX_EXPORT_ROWS) { throw new ApiException(ErrorCode.REQUEST_TOO_LARGE); }
-        return AuditWorkbook.write(entries.getContent(), query, Instant.now());
+        Specification<AuditLog> spec = specification(actor, query);
+        if (!exportPermits.tryAcquire()) {
+            throw new ApiException(ErrorCode.TOO_MANY_REQUESTS);
+        }
+        try {
+            var entries = repository.findAll(spec,
+                    PageRequest.of(0, MAX_EXPORT_ROWS + 1, Sort.by(Sort.Direction.DESC, "occurredAt", "id")));
+            if (entries.getTotalElements() > MAX_EXPORT_ROWS) { throw new ApiException(ErrorCode.REQUEST_TOO_LARGE); }
+            return AuditWorkbook.write(entries.getContent(), query, Instant.now(), mapper);
+        } finally {
+            exportPermits.release();
+        }
     }
 
     private Specification<AuditLog> specification(CurrentActor actor, AuditLogQuery query) {

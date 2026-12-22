@@ -404,13 +404,19 @@ public class PersonalVoucherService {
             throw new ApiException(ErrorCode.FORBIDDEN);
     }
 
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> RATE_LIMIT_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "local c = redis.call('INCR', KEYS[1]); "
+                            + "if c == 1 or redis.call('TTL', KEYS[1]) == -1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; "
+                            + "return c;",
+                    Long.class);
+
     private void limitAttempts(long actorId) {
         // Fail closed if the shared rate limiter is unavailable; never log the presented code.
         try {
-            String key = "clucky:voucher:attempt:"+actorId;
-            Long count = redis.opsForValue().increment(key);
+            String key = "clucky:voucher:attempt:" + actorId;
+            Long count = redis.execute(RATE_LIMIT_SCRIPT, List.of(key), "60");
             if (count == null) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
-            if (count == 1) redis.expire(key,Duration.ofMinutes(1));
             if (count > 30) throw new ApiException(ErrorCode.TOO_MANY_REQUESTS);
         } catch (ApiException failure) { throw failure; }
         catch (RuntimeException failure) { throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE); }

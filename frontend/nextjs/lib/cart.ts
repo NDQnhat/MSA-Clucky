@@ -36,6 +36,7 @@ export function toCartPayload(item: CartItem): CartItemPayload {
   const validId = (value: number | undefined) => Number.isSafeInteger(value) && Number(value) > 0;
   const productId = parseId(item.productId);
   const comboId = parseId(item.comboId);
+  const storeId = parseId(item.storeId);
   const rawOptionIds = item.optionIds ?? [];
   const rawToppingIds = item.toppingIds ?? [];
   const optionIds = rawOptionIds.map((id) => parseId(id) ?? id);
@@ -58,8 +59,9 @@ export function toCartPayload(item: CartItem): CartItemPayload {
   return {
     productId,
     comboId,
+    ...(storeId !== undefined ? { storeId } : {}),
     itemName: item.name,
-    itemNameI18n: item.nameI18n,
+    ...(item.nameI18n !== undefined ? { itemNameI18n: item.nameI18n } : {}),
     unitPrice: item.unitPrice,
     quantity: item.quantity,
     optionIds: optionIds as number[],

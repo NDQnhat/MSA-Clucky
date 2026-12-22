@@ -88,13 +88,17 @@ class PaymentOperationsTest {
         when(jdbc.queryForList(startsWith("SELECT bank_name,bank_code,account_no,account_name FROM payment_service.store_bank_accounts"), eq(2L)))
                 .thenReturn(List.of(Map.of("bank_name", "Bank", "bank_code", "970422", "account_no", "123", "account_name", "STORE")));
         assertEquals("ORD10", service.read(10L).path("reference").asText());
-        when(jdbc.queryForList(startsWith("SELECT id,order_id,status"), any(UUID.class))).thenReturn(List.of(collection()));
-        when(jdbc.queryForObject(startsWith("SELECT coalesce(sum(amount)"), eq(BigDecimal.class), any(UUID.class))).thenReturn(BigDecimal.ZERO);
-        assertDoesNotThrow(() -> service.collect(10L, new PaymentOperations.CollectionRequest(version, BigDecimal.ZERO,
+        when(jdbc.queryForObject(startsWith("SELECT coalesce(sum(bt.amount),0)"), eq(BigDecimal.class), eq(10L), eq("ORD-10"), eq(2L)))
+                .thenReturn(BigDecimal.ZERO);
+        assertThrows(ApiException.class, () -> service.collect(10L, new PaymentOperations.CollectionRequest(version, BigDecimal.ZERO,
                 new BigDecimal("200000"), BigDecimal.ZERO, BigDecimal.ZERO, "Customer requested QR"), UUID.randomUUID()));
-        verify(flow).enqueue(eq("payment.received"), eq(10L), argThat(payload -> payload.path("declaredTransfer").intValue() == 200000));
+        verify(flow, never()).enqueue(eq("payment.received"), eq(10L), any());
         assertThrows(ApiException.class, () -> service.collect(10L, new PaymentOperations.CollectionRequest(version, new BigDecimal("200000"),
                 BigDecimal.ZERO, new BigDecimal("200000"), BigDecimal.ZERO, "Cash"), UUID.randomUUID()));
+        when(flow.context(10L)).thenReturn(new PaymentFlow.Context(10L, "ORD-10", 1L, 2L,
+                new BigDecimal("199600"), "READY", "COD", "PENDING", null, version, "WEB", "PICKUP"));
+        assertThrows(ApiException.class, () -> service.collect(10L, new PaymentOperations.CollectionRequest(version, new BigDecimal("200000"),
+                BigDecimal.ZERO, new BigDecimal("200000"), BigDecimal.ZERO, "Rounded cash"), UUID.randomUUID()));
         when(flow.context(10L)).thenReturn(new PaymentFlow.Context(10L, "ORD-10", 1L, 2L,
                 new BigDecimal("200000"), "READY", "COD", "PENDING", null, version, "WEB", "DELIVERY"));
         assertThrows(ApiException.class, () -> service.collect(10L, new PaymentOperations.CollectionRequest(version, BigDecimal.ZERO,

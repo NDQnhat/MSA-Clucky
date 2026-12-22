@@ -1,13 +1,18 @@
 package com.clucky.cartorderservice.cart;
 
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Customer-selected options and toppings for one persisted combo component. */
 public class ComboSelectionDto {
+    @Positive
     private Long comboItemId;
-    private List<Long> optionIds = new ArrayList<>();
-    private List<Long> toppingIds = new ArrayList<>();
+    @Size(max = 50)
+    private List<@Positive Long> optionIds = new ArrayList<>();
+    @Size(max = 50)
+    private List<@Positive Long> toppingIds = new ArrayList<>();
 
     public ComboSelectionDto() {}
 

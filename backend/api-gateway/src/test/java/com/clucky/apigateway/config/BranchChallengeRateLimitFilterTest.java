@@ -61,4 +61,20 @@ class BranchChallengeRateLimitFilterTest {
         filter.filter(exchange, ignored -> Mono.error(new AssertionError("must not forward"))).block();
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exchange.getResponse().getStatusCode());
     }
+
+    @Test
+    void ignoresSpoofedRealIpFromUntrustedPeerAndHonorsTrustedProxy() {
+        when(redis.execute(any(RedisScript.class), anyList(), anyList())).thenReturn(Flux.just(1L));
+        var untrusted = MockServerWebExchange.from(MockServerHttpRequest.post("/api/auth/branch/finish")
+                .remoteAddress(new InetSocketAddress("203.0.113.6", 1234))
+                .header("X-Real-IP", "192.0.2.9").build());
+        filter.filter(untrusted, ignored -> Mono.empty()).block();
+        verify(redis).execute(any(RedisScript.class), eq(java.util.List.of("rate-limit:branch-http:finish:203.0.113.6")), anyList());
+
+        var trusted = MockServerWebExchange.from(MockServerHttpRequest.post("/api/auth/branch/finish")
+                .remoteAddress(new InetSocketAddress("127.0.0.1", 1234))
+                .header("X-Real-IP", "192.0.2.9").build());
+        filter.filter(trusted, ignored -> Mono.empty()).block();
+        verify(redis).execute(any(RedisScript.class), eq(java.util.List.of("rate-limit:branch-http:finish:192.0.2.9")), anyList());
+    }
 }

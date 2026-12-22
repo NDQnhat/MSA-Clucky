@@ -5,6 +5,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { App, Button, Card, Col, Input, Modal, Popconfirm, Row, Segmented, Space, Table, Tag, Typography } from 'antd';
 import { CheckOutlined, EyeOutlined, FileTextOutlined, HistoryOutlined, ReloadOutlined, RollbackOutlined, SaveOutlined, StopOutlined } from '@ant-design/icons';
 import { api, getErrorMessage } from '../../lib/api';
+import { isSafeHttpUrl } from '../../lib/counter-payment-utils';
 import legalTemplates from './legal-templates.json' with { type: 'json' };
 import { LegalRequestScope } from './legal-request-scope';
 import './legal-content.css';
@@ -40,6 +41,7 @@ function RichEditor({ initial, onUpdate, language, disabled }: {
   initial: string; onUpdate: (value: string) => void; language: Language; disabled: boolean;
 }) {
   const { t } = useTranslation('legal');
+  const [linkError, setLinkError] = useState('');
   const editor = useEditor({
     extensions: [StarterKit.configure({ link: { openOnClick: false, HTMLAttributes: { rel: 'noopener noreferrer' } } })],
     content: initial,
@@ -51,10 +53,20 @@ function RichEditor({ initial, onUpdate, language, disabled }: {
   useEffect(() => { editor?.setEditable(!disabled); }, [disabled, editor]);
   if (!editor) return null;
   const link = () => {
-    const address = window.prompt(t('linkPrompt'), editor.getAttributes('link').href || 'https://');
-    if (address === null) return;
-    if (!/^https?:\/\/[^\s]+$/i.test(address)) return;
-    editor.chain().focus().setLink({ href: address }).run();
+    const raw = window.prompt(t('linkPrompt'), editor.getAttributes('link').href || 'https://');
+    if (raw === null) return;
+    const address = raw.trim();
+    if (!isSafeHttpUrl(address)) {
+      setLinkError(t('linkInvalid'));
+      return;
+    }
+    try {
+      const normalizedUrl = new URL(address).toString();
+      setLinkError('');
+      editor.chain().focus().setLink({ href: normalizedUrl }).run();
+    } catch {
+      setLinkError(t('linkInvalid'));
+    }
   };
   return <div className="legal-rich-editor">
     <div className="legal-editor-toolbar">
@@ -68,6 +80,7 @@ function RichEditor({ initial, onUpdate, language, disabled }: {
         onClick={() => editor.chain().focus().toggleBulletList().run()}>•</Button>
       <Button size="small" disabled={disabled} aria-label={t('link')} onClick={link}>{t('link')}</Button>
     </div>
+    {linkError && <div role="alert" style={{ color: '#B42318', fontSize: 12, padding: '4px 10px', fontWeight: 600 }}>{linkError}</div>}
     <EditorContent editor={editor} />
   </div>;
 }

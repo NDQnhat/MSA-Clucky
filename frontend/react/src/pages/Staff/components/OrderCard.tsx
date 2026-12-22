@@ -1,5 +1,5 @@
 import i18n from "../../../i18n/index.ts";
-import React from "react";
+import React, { useRef } from "react";
 import {
   Clock3,
   CircleAlert,
@@ -27,7 +27,8 @@ import type { ShipmentSimulationTracking } from "../../../lib/api";
 
 interface OrderCardProps {
   order: StaffOrder;
-  onStatusChange?: (orderId: string, nextStatus: AdminOrderStatus) => void;
+  busy?: boolean;
+  onStatusChange?: (orderId: string, nextStatus: AdminOrderStatus) => void | Promise<unknown>;
   onPaymentCollect?: (order: StaffOrder) => void;
   onViewDetails?: (orderId: string) => void;
   onReprint?: (order: StaffOrder) => void;
@@ -42,6 +43,7 @@ const defaultFormatMoney = (amount: number): string => {
 
 export const OrderCard: React.FC<OrderCardProps> = ({
   order,
+  busy = false,
   onStatusChange,
   onPaymentCollect,
   onViewDetails,
@@ -51,6 +53,17 @@ export const OrderCard: React.FC<OrderCardProps> = ({
   tracking,
 }) => {
   const { t } = useTranslation();
+  const actionLockRef = useRef(false);
+  const triggerStatus = (nextStatus: AdminOrderStatus) => {
+    if (busy || actionLockRef.current || !onStatusChange) return;
+    actionLockRef.current = true;
+    const result = onStatusChange(order.id, nextStatus);
+    if (result && typeof (result as Promise<unknown>).finally === "function") {
+      void (result as Promise<unknown>).finally(() => { actionLockRef.current = false; });
+    } else {
+      window.setTimeout(() => { actionLockRef.current = false; }, 300);
+    }
+  };
   const { elapsedTimeText, isSlaBreached, isSlaWarning, diffMinutes } =
     useElapsedTime(order.createdAt);
 

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from images import BACKEND, FRONTEND, build_args, bundle, fingerprint, image_digest, plan, select_build
+from images import BACKEND, FRONTEND, PYTHON_BACKEND, build_args, bundle, fingerprint, image_digest, plan, select_build
 
 
 class ImageInputsTest(unittest.TestCase):
@@ -114,7 +114,7 @@ class ImageInputsTest(unittest.TestCase):
                             patch("images.subprocess.check_output", side_effect=[b"", "c" * 40]):
                         plan()
                         outputs = dict(line.split("=", 1) for line in Path("outputs").read_text().splitlines())
-                        count = len(BACKEND) + len(FRONTEND) if digest is None else 0
+                        count = len(BACKEND) + len(PYTHON_BACKEND) + len(FRONTEND) if digest is None else 0
                         self.assertEqual(json.loads(outputs["builds"]), list(range(count)))
                         self.assertNotIn("ghcr.io", outputs["builds"])
                         if count:
@@ -153,7 +153,7 @@ class ImageInputsTest(unittest.TestCase):
     def test_release_pins_all_services_and_stable_configuration_mount(self):
         plan = {
             "images": {service: {"image": f"ghcr.io/owner/clucky/{service}:input-" + "a" * 64,
-                                  "digest": "sha256:" + "b" * 64} for service in (*BACKEND, *FRONTEND)},
+                                  "digest": "sha256:" + "b" * 64} for service in (*BACKEND, *PYTHON_BACKEND, *FRONTEND)},
             "configuration": "c" * 40,
         }
         previous = Path.cwd()
@@ -166,7 +166,7 @@ class ImageInputsTest(unittest.TestCase):
                     lookup.assert_not_called()
                 backend = json.loads(Path("backend-bundle/images.json").read_text())["services"]
                 frontend = json.loads(Path("bundle/images.json").read_text())["services"]
-                self.assertEqual(set(backend), set(BACKEND))
+                self.assertEqual(set(backend), set(BACKEND) | set(PYTHON_BACKEND))
                 self.assertEqual(set(frontend), set(FRONTEND))
                 self.assertIn("@sha256:", backend["payment-service"]["image"])
                 self.assertEqual(backend["config-server"]["volumes"], ["${VPS_WORKDIR}/backend/configs/" + "c" * 40 + ":/config-repo:ro"])

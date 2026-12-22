@@ -22,6 +22,14 @@ import java.util.UUID;
 public class AuthService {
     public static final String STATUS_ACTIVE = "ACTIVE";
     public static final String STATUS_LOCKED = "LOCKED";
+    private static final String DUMMY_BCRYPT_HASH =
+            new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(10)
+                    .encode("clucky-dummy-timing-guard-not-a-real-password");
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> LOGIN_RATE_LIMIT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "local count = redis.call('INCR', KEYS[1]); "
+                            + "if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end; return count",
+                    Long.class);
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
@@ -35,6 +43,8 @@ public class AuthService {
     private LegalDocumentService legalDocuments;
     @org.springframework.beans.factory.annotation.Autowired
     private AuthSessionService authSessions;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.data.redis.core.StringRedisTemplate redis;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AuthService(
@@ -144,6 +154,11 @@ public class AuthService {
 
     @Transactional
     public AuthResult verifyOtp(VerifyOtpRequest request) {
+        return verifyOtp(request, null, null);
+    }
+
+    @Transactional
+    public AuthResult verifyOtp(VerifyOtpRequest request, String userAgent, String ipAddress) {
         if (request.phone() != null && !request.phone().isBlank()) {
             String phone = PhoneNumbers.normalize(request.phone());
             User user = phoneUser(phone, true).orElseThrow(() -> new ApiException(ErrorCode.INVALID_OTP));
@@ -158,7 +173,7 @@ public class AuthService {
             user.setPhoneBindingVersion(user.getPhoneBindingVersion() + 1);
             userRepository.saveAndFlush(user);
             challenges.recordPhoneVerified(user);
-            return issueSession(user);
+            return issueSession(user, userAgent, ipAddress);
         }
         // Legacy email-only accounts may finish registration using their existing email OTP.
         if (request.email() == null || request.email().isBlank()) {
@@ -185,7 +200,7 @@ public class AuthService {
         user.setEmailVerified(true);
         userRepository.save(user);
 
-        return issueSession(user);
+        return issueSession(user, userAgent, ipAddress);
     }
 
     @Transactional

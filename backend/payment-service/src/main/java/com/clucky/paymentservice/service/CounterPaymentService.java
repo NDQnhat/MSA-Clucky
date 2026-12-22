@@ -10,13 +10,15 @@ import com.clucky.paymentservice.repository.CounterPaymentReceiptRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -25,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Service
 public class CounterPaymentService {
@@ -35,6 +38,7 @@ public class CounterPaymentService {
     private final ObjectMapper mapper;
     private final JdbcTemplate jdbc;
     private final PaymentOperations operations;
+    private final TransactionTemplate transaction;
 
     public CounterPaymentService(
             CounterPaymentReceiptRepository receiptRepository,
@@ -43,14 +47,30 @@ public class CounterPaymentService {
             JdbcTemplate jdbc,
             PaymentOperations operations
     ) {
+        this(receiptRepository, flow, mapper, jdbc, operations, null);
+    }
+
+    @Autowired
+    public CounterPaymentService(
+            CounterPaymentReceiptRepository receiptRepository,
+            PaymentFlow flow,
+            ObjectMapper mapper,
+            JdbcTemplate jdbc,
+            PaymentOperations operations,
+            PlatformTransactionManager transactionManager
+    ) {
         this.receiptRepository = receiptRepository;
         this.flow = flow;
         this.mapper = mapper;
         this.jdbc = jdbc;
         this.operations = operations;
+        this.transaction = transactionManager == null ? null : new TransactionTemplate(transactionManager);
     }
 
-    @Transactional
+    private <T> T inTx(Supplier<T> action) {
+        return transaction == null ? action.get() : transaction.execute(status -> action.get());
+    }
+
     public CounterPaymentReceiptResponse collect(CounterCollectionRequest request, String idempotencyKey) {
         if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.indexOf('\0') >= 0 || idempotencyKey.trim().length() > 128) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR, "Header Idempotency-Key là bắt buộc");
@@ -63,16 +83,13 @@ public class CounterPaymentService {
         if (actor.role() != Role.ADMIN && (actor.storeId() == null || !actor.storeId().equals(request.storeId()))) {
             throw new ApiException(ErrorCode.FORBIDDEN, "Nhân viên không thể thu tiền cho chi nhánh khác");
         }
-        // Serialize collection attempts for this order across instances, including
-        // attempts with different idempotency keys.
-        jdbc.queryForObject("SELECT pg_advisory_xact_lock(?)", Object.class, request.orderId());
-
-        Optional<CounterPaymentReceipt> existing = receiptRepository.findByIdempotencyKey(idempotencyKey.trim());
-        if (existing.isPresent()) {
-            if (!sameCollection(existing.get(), request)) {
+        String trimmedKey = idempotencyKey.trim();
+        Optional<CounterPaymentReceipt> existingBeforeHttp = receiptRepository.findByIdempotencyKey(trimmedKey);
+        if (existingBeforeHttp.isPresent()) {
+            if (!sameCollection(existingBeforeHttp.get(), request)) {
                 throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Idempotency-Key đã được dùng cho giao dịch khác");
             }
-            return DomainMapper.toCounterReceiptResponse(existing.get());
+            return DomainMapper.toCounterReceiptResponse(existingBeforeHttp.get());
         }
         PaymentFlow.Context order = flow.context(request.orderId());
         if (!List.of("COUNTER", "WEB").contains(order.orderSource()) || !request.orderCode().equals(order.orderCode())
@@ -80,8 +97,7 @@ public class CounterPaymentService {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Thông tin đơn hàng hoặc số tiền không khớp");
         }
         if (!"PENDING".equals(order.paymentStatus())
-                || !List.of("CONFIRMED", "PREPARING", "READY", "SHIPPING").contains(order.status())
-                || receiptRepository.findByOrderId(request.orderId()).stream().anyMatch(r -> !"VOIDED".equals(r.getStatus()))) {
+                || !List.of("CONFIRMED", "PREPARING", "READY", "SHIPPING").contains(order.status())) {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn hàng đã thu tiền hoặc không còn cho phép thu tiền");
         }
         for (BigDecimal amount : List.of(request.totalDue(),
@@ -122,15 +138,9 @@ public class CounterPaymentService {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR, "Tiền mặt phải bằng tổng tiền đơn hàng trước làm tròn");
             }
             cashAmount = request.cashAmount() != null && request.cashAmount().signum() > 0 ? request.cashAmount() : request.totalDue();
-            // Cash rounding to nearest 1,000 VND
-            BigDecimal remainder = cashAmount.remainder(BigDecimal.valueOf(1000));
-            if (remainder.compareTo(BigDecimal.ZERO) != 0) {
-                BigDecimal rounded = cashAmount.divide(BigDecimal.valueOf(1000), 0, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(1000));
-                roundingDifference = rounded.subtract(cashAmount);
-                cashAmount = rounded;
-            } else {
-                roundingDifference = cashAmount.subtract(request.totalDue());
-            }
+            BigDecimal rounded = PaymentOperations.roundCashTotal(cashAmount);
+            roundingDifference = rounded.subtract(cashAmount);
+            cashAmount = rounded;
 
             cashTendered = request.cashTendered() != null ? request.cashTendered() : cashAmount;
             // If an older client sent the exact unrounded totalDue on a round-up cash order, accept it as exact rounded cash.
@@ -163,12 +173,9 @@ public class CounterPaymentService {
             if (cashAmount.signum() <= 0 || bankAmountDeclared.signum() <= 0 || !Boolean.TRUE.equals(request.manualAcceptance())) {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR, "Thanh toán kết hợp cần hai nguồn tiền và xác nhận chuyển khoản thủ công");
             }
-
-            BigDecimal remainder = cashAmount.remainder(BigDecimal.valueOf(1000));
-            if (remainder.compareTo(BigDecimal.ZERO) != 0) {
-                BigDecimal rounded = cashAmount.divide(BigDecimal.valueOf(1000), 0, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(1000));
-                roundingDifference = rounded.subtract(cashAmount);
-                cashAmount = rounded;
+            // SPLIT payments require exact unrounded sum matching totalDue (no 500 VND ambiguity).
+            if (cashAmount.add(bankAmountDeclared).compareTo(request.totalDue()) != 0) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "Tổng tiền mặt và chuyển khoản phải bằng tổng tiền đơn hàng");
             }
 
             cashTendered = request.cashTendered() != null ? request.cashTendered() : cashAmount;
@@ -176,11 +183,6 @@ public class CounterPaymentService {
                 throw new ApiException(ErrorCode.VALIDATION_ERROR, "Tiền khách đưa không đủ so với tiền mặt cần thanh toán");
             }
             cashChange = cashTendered.subtract(cashAmount);
-
-            BigDecimal sumDue = cashAmount.add(bankAmountDeclared).subtract(roundingDifference);
-            if (sumDue.compareTo(request.totalDue()) != 0 && cashAmount.add(bankAmountDeclared).compareTo(request.totalDue()) != 0) {
-                throw new ApiException(ErrorCode.VALIDATION_ERROR, "Tổng tiền mặt và chuyển khoản phải bằng tổng tiền đơn hàng");
-            }
 
             if (Boolean.TRUE.equals(request.manualAcceptance())) {
                 if (request.exceptionReason() == null || request.exceptionReason().trim().isEmpty()) {
@@ -193,49 +195,84 @@ public class CounterPaymentService {
             }
         }
 
-        String baseReceiptCode = "REC-" + request.orderCode();
-        String receiptCode = baseReceiptCode;
-        if (receiptRepository.findByReceiptCode(receiptCode).isPresent()) {
-            receiptCode = baseReceiptCode + "-" + System.currentTimeMillis() % 10000;
+        if ("COUNTER".equals(order.orderSource())) {
+            flow.claimCounterPayment(request.orderId(), order);
         }
 
-        CounterPaymentReceipt receipt = new CounterPaymentReceipt();
-        receipt.setReceiptCode(receiptCode);
-        receipt.setOrderId(request.orderId());
-        receipt.setOrderCode(request.orderCode());
-        receipt.setQueueNumber(request.queueNumber());
-        receipt.setStoreId(request.storeId());
-        receipt.setMethod(method);
-        receipt.setTotalDue(request.totalDue());
-        receipt.setCashAmount(cashAmount);
-        receipt.setCashTendered(cashTendered);
-        receipt.setCashChange(cashChange);
-        receipt.setRoundingDifference(roundingDifference);
-        receipt.setBankAmountDeclared(bankAmountDeclared);
-        receipt.setBankAmountReconciled(bankAmountReconciled);
-        receipt.setBankRefCode(request.bankRefCode());
-        receipt.setStatus(status);
-        receipt.setManualAcceptance(manualAcceptance);
-        receipt.setExceptionReason(exceptionReason);
-        receipt.setDiscrepancyAmount(BigDecimal.ZERO);
-        receipt.setStaffId(actor.userId());
-        receipt.setStaffName(actor.fullName() != null ? actor.fullName() : "Staff #" + actor.userId());
-        receipt.setPrintCount(0);
-        receipt.setIdempotencyKey(idempotencyKey.trim());
-        receipt.setCreatedAt(Instant.now());
-        receipt.setUpdatedAt(Instant.now());
+        final BigDecimal finalCashAmount = cashAmount;
+        final BigDecimal finalCashTendered = cashTendered;
+        final BigDecimal finalCashChange = cashChange;
+        final BigDecimal finalRoundingDifference = roundingDifference;
+        final BigDecimal finalBankAmountDeclared = bankAmountDeclared;
+        final BigDecimal finalBankAmountReconciled = bankAmountReconciled;
+        final String finalStatus = status;
+        final boolean finalManualAcceptance = manualAcceptance;
+        final String finalExceptionReason = exceptionReason;
 
-        receipt = receiptRepository.save(receipt);
+        return inTx(() -> {
+            // Serialize collection attempts for this order across instances, including
+            // attempts with different idempotency keys.
+            jdbc.queryForObject("SELECT pg_advisory_xact_lock(?)", Object.class, request.orderId());
 
-        UUID operationKey = UUID.nameUUIDFromBytes(idempotencyKey.trim().getBytes(StandardCharsets.UTF_8));
-        UUID collectionId = operations.createCounterCollection(request.orderId(), order, actor,
-                cashAmount, bankAmountDeclared, cashTendered, cashChange,
-                exceptionReason != null ? exceptionReason : "Thu tiền tại quầy", operationKey);
-        receipt.setCollectionId(collectionId);
-        receipt.setCollectionStatus("PENDING");
-        receipt = receiptRepository.save(receipt);
+            Optional<CounterPaymentReceipt> existing = receiptRepository.findByIdempotencyKey(trimmedKey);
+            if (existing.isPresent()) {
+                if (!sameCollection(existing.get(), request)) {
+                    throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Idempotency-Key đã được dùng cho giao dịch khác");
+                }
+                return DomainMapper.toCounterReceiptResponse(existing.get());
+            }
+            if (receiptRepository.findByOrderId(request.orderId()).stream().anyMatch(r -> !"VOIDED".equals(r.getStatus()))) {
+                throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn hàng đã thu tiền hoặc không còn cho phép thu tiền");
+            }
 
-        return DomainMapper.toCounterReceiptResponse(receipt);
+            String baseReceiptCode = "REC-" + request.orderCode();
+            String receiptCode = baseReceiptCode;
+            if (receiptRepository.findByReceiptCode(receiptCode).isPresent()) {
+                receiptCode = baseReceiptCode + "-" + System.currentTimeMillis() % 10000;
+            }
+
+            CounterPaymentReceipt receipt = new CounterPaymentReceipt();
+            receipt.setReceiptCode(receiptCode);
+            receipt.setOrderId(request.orderId());
+            receipt.setOrderCode(request.orderCode());
+            receipt.setQueueNumber(request.queueNumber());
+            receipt.setStoreId(request.storeId());
+            receipt.setMethod(method);
+            receipt.setTotalDue(request.totalDue());
+            receipt.setCashAmount(finalCashAmount);
+            receipt.setCashTendered(finalCashTendered);
+            receipt.setCashChange(finalCashChange);
+            receipt.setRoundingDifference(finalRoundingDifference);
+            receipt.setBankAmountDeclared(finalBankAmountDeclared);
+            receipt.setBankAmountReconciled(finalBankAmountReconciled);
+            receipt.setBankRefCode(request.bankRefCode());
+            receipt.setStatus(finalStatus);
+            receipt.setManualAcceptance(finalManualAcceptance);
+            receipt.setExceptionReason(finalExceptionReason);
+            receipt.setDiscrepancyAmount(BigDecimal.ZERO);
+            receipt.setStaffId(actor.userId());
+            receipt.setStaffName(actor.fullName() != null ? actor.fullName() : "Staff #" + actor.userId());
+            receipt.setPrintCount(0);
+            receipt.setIdempotencyKey(trimmedKey);
+            receipt.setCreatedAt(Instant.now());
+            receipt.setUpdatedAt(Instant.now());
+
+            receipt = receiptRepository.save(receipt);
+
+            UUID operationKey = UUID.nameUUIDFromBytes(trimmedKey.getBytes(StandardCharsets.UTF_8));
+            UUID collectionId = "COUNTER".equals(order.orderSource())
+                    ? operations.createCounterCollectionInTransaction(request.orderId(), order, actor,
+                            finalCashAmount, finalBankAmountDeclared, finalCashTendered, finalCashChange,
+                            finalExceptionReason != null ? finalExceptionReason : "Thu tiền tại quầy", operationKey)
+                    : operations.createCounterCollection(request.orderId(), order, actor,
+                            finalCashAmount, finalBankAmountDeclared, finalCashTendered, finalCashChange,
+                            finalExceptionReason != null ? finalExceptionReason : "Thu tiền tại quầy", operationKey);
+            receipt.setCollectionId(collectionId);
+            receipt.setCollectionStatus("PENDING");
+            receipt = receiptRepository.save(receipt);
+
+            return DomainMapper.toCounterReceiptResponse(receipt);
+        });
     }
 
     @Transactional
@@ -313,7 +350,10 @@ public class CounterPaymentService {
                 throw new ApiException(ErrorCode.FORBIDDEN, "Không thể xem ca trực của chi nhánh khác");
             }
         } else {
-            effectiveStoreId = storeId != null ? storeId : (actor.storeId() != null ? actor.storeId() : 1L);
+            if (storeId == null || storeId <= 0) {
+                throw new ApiException(ErrorCode.VALIDATION_ERROR, "Vui lòng chọn chi nhánh (storeId) khi xem báo cáo ca.");
+            }
+            effectiveStoreId = storeId;
         }
 
         ZoneId zone = ZoneId.of("Asia/Ho_Chi_Minh");
@@ -357,7 +397,7 @@ public class CounterPaymentService {
                 "SELECT coalesce(sum(CASE WHEN received_amount > 0 THEN received_amount ELSE amount END),0) AS total_bank, "
                         + "count(*) FILTER (WHERE NOT pos_order) AS online_count "
                         + "FROM payment_service.payments "
-                        + "WHERE store_id=? AND live_payment AND method='BANK_TRANSFER' AND status='PAID' "
+                        + "WHERE store_id=? AND live_payment AND method='BANK_TRANSFER' AND status IN ('PAID','REFUNDED') "
                         + "AND paid_at>=? AND paid_at<?",
                 effectiveStoreId, java.sql.Timestamp.from(start), java.sql.Timestamp.from(end));
         BigDecimal onlineTransfers = (BigDecimal) onlineTransferStats.get("total_bank");
@@ -369,7 +409,7 @@ public class CounterPaymentService {
         // after the matching SePay bank transfer has been accepted by Order.
         var counterSepay = jdbc.queryForMap(
                 "SELECT coalesce(sum(counter_cash_amount),0) AS cash, count(*) AS payment_count "
-                    + "FROM payment_service.payments WHERE store_id=? AND pos_order AND status='PAID' "
+                    + "FROM payment_service.payments WHERE store_id=? AND pos_order AND status IN ('PAID','REFUNDED') "
                     + "AND paid_at>=? AND paid_at<?",
                 effectiveStoreId, java.sql.Timestamp.from(start), java.sql.Timestamp.from(end));
         totalCashCollected = totalCashCollected.add((BigDecimal) counterSepay.get("cash"));
@@ -403,6 +443,15 @@ public class CounterPaymentService {
             transactionCount++;
         }
 
+        var refundStats = jdbc.queryForMap(
+                "SELECT count(*) AS refunded_count, coalesce(sum(r.amount),0) AS refunded_amount "
+                        + "FROM payment_service.refund_reservations r "
+                        + "WHERE r.status='CONFIRMED' AND r.confirmed_at>=? AND r.confirmed_at<? "
+                        + "AND EXISTS (SELECT 1 FROM payment_service.payments p WHERE p.order_id=r.order_id AND p.store_id=?)",
+                java.sql.Timestamp.from(start), java.sql.Timestamp.from(end), effectiveStoreId);
+        long refundedCount = ((Number) refundStats.get("refunded_count")).longValue();
+        BigDecimal refundedAmount = (BigDecimal) refundStats.get("refunded_amount");
+
         BigDecimal netCashInDrawer = totalCashCollected;
 
         return new ShiftSummaryResponse(
@@ -414,7 +463,9 @@ public class CounterPaymentService {
                 totalBankReconciled,
                 totalBankPending,
                 totalDiscrepancy,
-                transactionCount
+                transactionCount,
+                refundedCount,
+                refundedAmount == null ? BigDecimal.ZERO : refundedAmount
         );
     }
 

@@ -265,8 +265,8 @@ class AdminUserServiceTest {
 
     @Test
     void listsLegacyUsersWithRequestedFilters() {
-        when(users.findAll(ArgumentMatchers.<Specification<User>>any(), any(Sort.class)))
-                .thenReturn(List.of(user(2L, Role.STORE_MANAGER)));
+        when(users.findAll(ArgumentMatchers.<Specification<User>>any(), any(org.springframework.data.domain.Pageable.class)))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of(user(2L, Role.STORE_MANAGER))));
         assertEquals(Role.STORE_MANAGER, service.listUsers(Role.STORE_MANAGER, 7L, "manager").getFirst().role());
     }
 

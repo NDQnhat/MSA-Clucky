@@ -56,7 +56,7 @@ class SecurityConfigTest {
                 .thenReturn(Mono.just(String.valueOf(now.toEpochMilli())));
         assertThrows(JwtException.class, () -> decoder.decode(token).block());
         when(redis.hasKey("auth:revoked:sid:device-a")).thenReturn(Mono.error(new IllegalStateException()));
-        assertThrows(JwtException.class, () -> decoder.decode(token).block());
+        assertThrows(AccessTokenValidator.SessionStoreUnavailableException.class, () -> decoder.decode(token).block());
     }
 
     @Test

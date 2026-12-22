@@ -1,5 +1,6 @@
 package com.clucky.catalogstoreservice.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -63,6 +64,7 @@ public class ValidationDto {
     public static class ValidateItemRequest {
         private Long productId;
         private Long comboId;
+        @Positive
         private Integer quantity = 1;
         private List<Long> optionIds = new ArrayList<>();
         private List<Long> toppingIds = new ArrayList<>();
@@ -95,6 +97,7 @@ public class ValidationDto {
 
     public static class Request {
         private Long storeId;
+        @Valid
         private List<ValidateItemRequest> items = new ArrayList<>();
 
         public Long getStoreId() { return storeId; }

@@ -6,7 +6,7 @@ import { AddressDialog } from "@/components/maps/address-dialog";
 import { emptyAddress, formatAddress, profileApi, type Profile, type Address } from "@/lib/locations";
 import { profileApi as securityProfileApi, type OtpChannel } from "@/lib/api";
 import { passwordChecks } from "@/lib/registration-validation";
-import { expireSession } from "@/lib/session";
+import { expireSession, loadSession } from "@/lib/session";
 import { useNavigationRouter as useRouter } from "@/components/ui-loader/use-navigation-router";
 import {
   UserRound,
@@ -90,6 +90,7 @@ export default function AccountPage() {
   const [savedProfile, setSavedProfile] = useState(initialProfile);
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [ready, setReady] = useState(false);
+  const [loadingProfile, setLoadingProfile] = useState(false);
   const [busy, setBusy] = useState(false);
   const [legacy, setLegacy] = useState<Address[]>([]);
   const [reload, setReload] = useState(0);
@@ -146,7 +147,7 @@ export default function AccountPage() {
   useEffect(() => {
     if (!userId) return;
     let active = true;
-    setReady(false); setError("");
+    setReady(false); setLoadingProfile(true); setError("");
     Promise.all([profileApi.get(), profileApi.addresses()]).then(([nextProfile, nextAddresses]) => {
       if (!active) return;
       setProfile(nextProfile); setSavedProfile(nextProfile); setAddresses(nextAddresses);
@@ -154,7 +155,8 @@ export default function AccountPage() {
       setPhoneDraft(nextProfile.phone ?? ""); setPhoneChallenge(null); setPhoneOtp(""); setPhoneCurrentPassword(""); setPhoneError("");
       setPasswordChannel(nextProfile.phone && nextProfile.phoneVerified === true ? "SMS" : "EMAIL");
       setReady(true);
-    }).catch(() => { if (active) setError("maps.loadError"); });
+    }).catch(() => { if (active) setError("maps.loadError"); })
+      .finally(() => { if (active) setLoadingProfile(false); });
     try {
       const raw = localStorage.getItem(storageKey);
       const old = raw ? JSON.parse(raw) : null;
@@ -169,6 +171,7 @@ export default function AccountPage() {
     try {
       const saved = await profileApi.update(nextProfile);
       setProfile(saved); setSavedProfile(saved); setNotice("maps.saved");
+      void loadSession(true).catch(() => {});
     } catch { setError("maps.saveError"); }
     finally { setBusy(false); }
   }

@@ -30,8 +30,19 @@ public class VerifiedLoyaltyContactsController {
     private final byte[] key;
 
     public VerifiedLoyaltyContactsController(UserRepository users, JwtSettings jwt) {
+        this(users, jwt, "");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public VerifiedLoyaltyContactsController(UserRepository users, JwtSettings jwt,
+            @org.springframework.beans.factory.annotation.Value("${clucky.security.loyalty-contact-hmac-key:}") String loyaltyContactKey) {
         this.users = users;
-        this.key = jwt.secret().getBytes(StandardCharsets.UTF_8);
+        String effective = (loyaltyContactKey != null && !loyaltyContactKey.isBlank())
+                ? loyaltyContactKey : jwt.secret();
+        this.key = effective.getBytes(StandardCharsets.UTF_8);
+        if (this.key.length < 32) {
+            throw new IllegalStateException("Loyalty contact HMAC key must be at least 32 bytes");
+        }
     }
 
     public record Request(@Positive long customerId) {}

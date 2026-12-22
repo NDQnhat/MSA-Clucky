@@ -31,3 +31,7 @@ CREATE INDEX IF NOT EXISTS idx_ai_chunks_lang_source
 
 CREATE INDEX IF NOT EXISTS idx_ai_chunks_document_id
     ON ai_service.knowledge_chunks (document_id);
+
+CREATE INDEX IF NOT EXISTS idx_ai_chunks_embedding_hnsw
+    ON ai_service.knowledge_chunks
+    USING hnsw (embedding vector_cosine_ops);

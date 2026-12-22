@@ -23,6 +23,9 @@ public class CartService {
 
     public static final Duration GUEST_CART_TTL = Duration.ofHours(24);
     public static final Duration CUSTOMER_CART_TTL = Duration.ofDays(7);
+    public static final int MAX_ITEM_QUANTITY = 99;
+    public static final int MAX_CART_LINES = 50;
+    public static final int MAX_NOTE_LENGTH = 500;
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
@@ -83,6 +86,26 @@ public class CartService {
         }
     }
 
+    private static void validateQuantity(int quantity) {
+        if (quantity < 1 || quantity > MAX_ITEM_QUANTITY) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Số lượng món phải từ 1 đến " + MAX_ITEM_QUANTITY);
+        }
+    }
+
+    private static int addQuantitySafely(int current, int delta) {
+        long sum = (long) current + (long) delta;
+        if (sum < 1 || sum > MAX_ITEM_QUANTITY) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Số lượng món vượt quá giới hạn " + MAX_ITEM_QUANTITY);
+        }
+        return (int) sum;
+    }
+
+    private static void validateNote(String note) {
+        if (note != null && note.length() > MAX_NOTE_LENGTH) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Ghi chú không được vượt quá " + MAX_NOTE_LENGTH + " ký tự");
+        }
+    }
+
     public CartDto addItem(String cartKey, CartItemDto item, Duration ttl) {
         if (item == null) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
@@ -90,35 +113,39 @@ public class CartService {
         if (!item.isValidItemType()) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         }
-        if (item.getQuantity() == null || item.getQuantity() <= 0) {
+        if (item.getQuantity() == null) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         }
+        validateQuantity(item.getQuantity());
+        validateNote(item.getNote());
         if (item.getUnitPrice() == null) {
             item.setUnitPrice(BigDecimal.ZERO);
         }
 
         String itemKey = item.generateItemKey();
         item.setItemKey(itemKey);
-        if (item.getStoreId() != null) {
-            Map<Object, Object> currentEntries = redisTemplate.opsForHash().entries(cartKey);
-            if (currentEntries != null && !currentEntries.isEmpty()) {
-                for (Object val : currentEntries.values()) {
-                    try {
-                        CartItemDto existingEntry = objectMapper.readValue(val.toString(), CartItemDto.class);
-                        if (existingEntry.getStoreId() != null && !item.getStoreId().equals(existingEntry.getStoreId())) {
-                            redisTemplate.delete(cartKey);
-                            break;
-                        }
-                    } catch (JsonProcessingException ignored) { }
-                }
+        Map<Object, Object> currentEntries = redisTemplate.opsForHash().entries(cartKey);
+        if (item.getStoreId() != null && currentEntries != null && !currentEntries.isEmpty()) {
+            for (Object val : currentEntries.values()) {
+                try {
+                    CartItemDto existingEntry = objectMapper.readValue(val.toString(), CartItemDto.class);
+                    if (existingEntry.getStoreId() != null && !item.getStoreId().equals(existingEntry.getStoreId())) {
+                        redisTemplate.delete(cartKey);
+                        currentEntries = Map.of();
+                        break;
+                    }
+                } catch (JsonProcessingException ignored) { }
             }
         }
         Object existingJsonObj = redisTemplate.opsForHash().get(cartKey, itemKey);
+        if (existingJsonObj == null && currentEntries != null && currentEntries.size() >= MAX_CART_LINES) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Giỏ hàng không được vượt quá " + MAX_CART_LINES + " dòng món");
+        }
         try {
             if (existingJsonObj != null) {
                 String existingJson = existingJsonObj.toString();
                 CartItemDto existing = objectMapper.readValue(existingJson, CartItemDto.class);
-                int newQty = (existing.getQuantity() != null ? existing.getQuantity() : 0) + item.getQuantity();
+                int newQty = addQuantitySafely(existing.getQuantity() != null ? existing.getQuantity() : 0, item.getQuantity());
                 existing.setQuantity(newQty);
                 if (item.getNote() != null && !item.getNote().isBlank()) {
                     existing.setNote(item.getNote());
@@ -161,6 +188,7 @@ public class CartService {
             redisTemplate.opsForHash().delete(cartKey, itemKey);
             return getCart(cartKey);
         }
+        validateQuantity(quantity);
         Object existingJsonObj = redisTemplate.opsForHash().get(cartKey, itemKey);
         if (existingJsonObj == null) {
             throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
@@ -185,6 +213,8 @@ public class CartService {
         if (request.getQuantity() <= 0) {
             return updateItemQuantity(cartKey, itemKey, 0, ttl);
         }
+        validateQuantity(request.getQuantity());
+        validateNote(request.getNote());
         if (itemKey == null || itemKey.isBlank()) {
             throw new ApiException(ErrorCode.VALIDATION_ERROR);
         }
@@ -221,7 +251,7 @@ public class CartService {
                     CartItemDto collision = objectMapper.readValue(collisionJson.toString(), CartItemDto.class);
                     int collisionQuantity = collision.getQuantity() != null ? collision.getQuantity() : 0;
                     int updatedQuantity = existing.getQuantity() != null ? existing.getQuantity() : 0;
-                    collision.setQuantity(collisionQuantity + updatedQuantity);
+                    collision.setQuantity(addQuantitySafely(collisionQuantity, updatedQuantity));
                     if (existing.getNote() != null && !existing.getNote().isBlank()) {
                         collision.setNote(existing.getNote());
                     }
@@ -277,21 +307,54 @@ public class CartService {
         if (guestEntries != null && !guestEntries.isEmpty()) {
             Map<Object, Object> userEntries = redisTemplate.opsForHash().entries(userKey);
             Map<String, String> updates = new HashMap<>();
+            Long cartStoreId = null;
+            Set<String> resultingKeys = new HashSet<>();
+
+            if (userEntries != null) {
+                for (Map.Entry<Object, Object> entry : userEntries.entrySet()) {
+                    resultingKeys.add(entry.getKey().toString());
+                    try {
+                        CartItemDto userItem = objectMapper.readValue(entry.getValue().toString(), CartItemDto.class);
+                        if (userItem.getStoreId() != null) {
+                            if (cartStoreId == null) {
+                                cartStoreId = userItem.getStoreId();
+                            } else if (!cartStoreId.equals(userItem.getStoreId())) {
+                                throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Giỏ hàng chứa món từ nhiều chi nhánh khác nhau");
+                            }
+                        }
+                    } catch (JsonProcessingException e) {
+                        LOG.warn("Failed to parse existing user item during merge: {}", e.getMessage());
+                    }
+                }
+            }
 
             for (Map.Entry<Object, Object> entry : guestEntries.entrySet()) {
                 String itemKey = entry.getKey().toString();
                 String guestJson = entry.getValue().toString();
                 try {
                     CartItemDto guestItem = objectMapper.readValue(guestJson, CartItemDto.class);
+                    if (guestItem.getStoreId() != null) {
+                        if (cartStoreId == null) {
+                            cartStoreId = guestItem.getStoreId();
+                        } else if (!cartStoreId.equals(guestItem.getStoreId())) {
+                            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Giỏ hàng khách thuộc chi nhánh khác");
+                        }
+                    }
+                    int guestQty = guestItem.getQuantity() != null ? guestItem.getQuantity() : 0;
+                    validateQuantity(guestQty);
+                    validateNote(guestItem.getNote());
                     if (userEntries != null && userEntries.containsKey(itemKey)) {
                         String userJson = userEntries.get(itemKey).toString();
                         CartItemDto userItem = objectMapper.readValue(userJson, CartItemDto.class);
-                        int mergedQty = (userItem.getQuantity() != null ? userItem.getQuantity() : 0)
-                                + (guestItem.getQuantity() != null ? guestItem.getQuantity() : 0);
+                        int mergedQty = addQuantitySafely(userItem.getQuantity() != null ? userItem.getQuantity() : 0, guestQty);
                         userItem.setQuantity(mergedQty);
                         userItem.setItemKey(itemKey);
                         updates.put(itemKey, objectMapper.writeValueAsString(userItem));
                     } else {
+                        if (resultingKeys.size() >= MAX_CART_LINES) {
+                            throw new ApiException(ErrorCode.VALIDATION_ERROR, "Giỏ hàng không được vượt quá " + MAX_CART_LINES + " dòng món");
+                        }
+                        resultingKeys.add(itemKey);
                         guestItem.setItemKey(itemKey);
                         updates.put(itemKey, objectMapper.writeValueAsString(guestItem));
                     }

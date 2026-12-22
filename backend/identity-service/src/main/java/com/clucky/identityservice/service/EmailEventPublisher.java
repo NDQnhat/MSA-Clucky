@@ -82,7 +82,29 @@ public class EmailEventPublisher {
             record.headers().add("X-Event-ID", eventId.getBytes(StandardCharsets.UTF_8));
             record.headers().add("X-Message-ID", messageId.getBytes(StandardCharsets.UTF_8));
 
-            // ponytail: broker ACK is not SQL/Kafka atomicity; add an outbox when atomic delivery is required.
+            if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()
+                    && org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                        new org.springframework.transaction.support.TransactionSynchronization() {
+                            @Override
+                            public void afterCommit() {
+                                sendRecord(record, correlationId, template);
+                            }
+                        });
+            } else {
+                sendRecord(record, correlationId, template);
+            }
+        } catch (ApiException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            LOG.error("event=email_publish_failed correlationId={} template={} trace={}",
+                    correlationId, template, SafeLog.trace(failure));
+            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+    }
+
+    private void sendRecord(ProducerRecord<String, String> record, String correlationId, String template) {
+        try {
             kafkaTemplate.send(record).get(10, TimeUnit.SECONDS);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();

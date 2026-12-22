@@ -157,7 +157,7 @@ public class OrderController {
             @Valid @RequestBody CreateRefundRequest request) {
         CreateRefundRequest effective = new CreateRefundRequest(
                 id, request.reason(), request.bankBin(), request.bankName(),
-                request.bankAccountNo(), request.bankAccountName()
+                request.bankAccountNo(), request.bankAccountName(), request.expectedBankDetailsVersion()
         );
         var result = refundRequestService.createRefundRequest(effective);
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK)

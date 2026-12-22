@@ -111,12 +111,9 @@ public class OrderPaymentService {
     public Session openCounter(long id) {
         Order order = orders.lockById(id).orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
         var actor = com.clucky.cartorderservice.config.CurrentActor.require();
-        if (actor.role() != com.clucky.cartorderservice.dto.Role.ADMIN
-                && actor.role() != com.clucky.cartorderservice.dto.Role.STAFF
-                && actor.role() != com.clucky.cartorderservice.dto.Role.STORE_MANAGER) {
-            throw new org.springframework.security.access.AccessDeniedException("Branch staff required");
+        if (actor.role() != com.clucky.cartorderservice.dto.Role.INTERNAL_SERVICE) {
+            throw new org.springframework.security.access.AccessDeniedException("Payment service credential required");
         }
-        access.requireStore(order.getStoreId());
         if (!"COUNTER".equals(order.getOrderSource())
                 || !java.util.Set.of("BANK_TRANSFER", "SPLIT").contains(order.getPaymentMethod())
                 || !java.util.Set.of("CONFIRMED", "PREPARING", "READY", "SHIPPING").contains(order.getStatus())
@@ -224,6 +221,12 @@ public class OrderPaymentService {
         }
         Order order = orders.lockById(orderId).orElseThrow(() -> new IllegalArgumentException("POS payment order missing"));
         if (!jdbc.queryForList("SELECT payment_id FROM order_service.payment_decisions WHERE payment_id=?", Long.class, paymentId).isEmpty()) return;
+        Instant incomingExpiresAt;
+        try {
+            incomingExpiresAt = Instant.parse(payload.path("expiresAt").asText());
+        } catch (java.time.format.DateTimeParseException invalid) {
+            throw new IllegalArgumentException("Invalid POS payment expiresAt", invalid);
+        }
         if (!"COUNTER".equals(order.getOrderSource()) || order.getCustomerId() != null
                 || !Objects.equals(order.getStoreId(), payload.path("storeId").asLong())
                 || !Objects.equals(order.getOrderCode(), payload.path("orderCode").asText())
@@ -231,12 +234,14 @@ public class OrderPaymentService {
                 || !(cash.signum() == 0 && "BANK_TRANSFER".equals(order.getPaymentMethod())
                     || cash.signum() > 0 && "SPLIT".equals(order.getPaymentMethod()))
                 || order.getPaymentExpiresAt() == null
-                || !order.getPaymentExpiresAt().toString().equals(payload.path("expiresAt").asText())) {
+                || incomingExpiresAt.isAfter(order.getPaymentExpiresAt())) {
             throw new IllegalArgumentException("POS payment receipt snapshot mismatch");
         }
         String decision;
         if (!"PENDING".equals(order.getPaymentStatus())) {
             decision = "SUPERSEDED";
+        } else if (incomingExpiresAt.isBefore(order.getPaymentExpiresAt())) {
+            decision = "EXPIRED";
         } else if (java.util.Set.of("CONFIRMED", "PREPARING", "READY", "SHIPPING").contains(order.getStatus())
                 && order.getPaymentExpiresAt().isAfter(Instant.now())) {
             order.setPaymentStatus(cash.signum() > 0 ? "COLLECTED" : "PAID");
@@ -262,6 +267,23 @@ public class OrderPaymentService {
                 .put("storeId", order.getStoreId()).put("orderCode", order.getOrderCode())
                 .put("orderSource", "COUNTER").put("decision", decision);
         events.publish("order.payment-resolved", order, result);
+    }
+
+    public static BigDecimal roundCashTotal(BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0) {
+            return amount == null ? BigDecimal.ZERO : amount;
+        }
+        if (amount.compareTo(BigDecimal.valueOf(500)) < 0) {
+            return amount;
+        }
+        return amount.divide(BigDecimal.valueOf(1000), 0, java.math.RoundingMode.HALF_UP)
+                .multiply(BigDecimal.valueOf(1000));
+    }
+
+    private static boolean matchesExactOrRoundedCashTotal(BigDecimal orderTotal, BigDecimal cashAmount, BigDecimal declaredTransfer) {
+        BigDecimal declaredTotal = cashAmount.add(declaredTransfer);
+        return declaredTotal.compareTo(orderTotal) == 0
+                || (declaredTransfer.signum() == 0 && cashAmount.compareTo(roundCashTotal(orderTotal)) == 0);
     }
 
     private void decideCollection(DomainEvent event) {
@@ -290,7 +312,8 @@ public class OrderPaymentService {
                 || !customerMatches
                 || !Objects.equals(order.getOrderCode(), payload.path("orderCode").asText())
                 || !Objects.equals(order.getStoreId(), payload.path("storeId").asLong())
-                || order.getTotalAmount().compareTo(payload.path("amount").decimalValue()) != 0) throw new IllegalArgumentException("Collection snapshot mismatch");
+                || order.getTotalAmount().compareTo(payload.path("amount").decimalValue()) != 0
+                || !matchesExactOrRoundedCashTotal(order.getTotalAmount(), cash, transfer)) throw new IllegalArgumentException("Collection snapshot mismatch");
         String decision = "CANCELLED";
         // COD for web delivery is collected by the rider outside Clucky.
         // A counter collection must never confirm customer cash for this flow.

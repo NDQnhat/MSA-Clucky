@@ -36,9 +36,11 @@ public class AdminUserController {
     public List<AdminUserResponse> listUsers(
             @RequestParam(value = "role", required = false) Role role,
             @RequestParam(value = "storeId", required = false) @Positive Long storeId,
-            @RequestParam(value = "keyword", required = false) @Size(max = 255) String keyword
+            @RequestParam(value = "keyword", required = false) @Size(max = 255) String keyword,
+            @RequestParam(value = "page", defaultValue = "0") @Min(0) @Max(1000) int page,
+            @RequestParam(value = "size", defaultValue = "100") @Min(1) @Max(200) int size
     ) {
-        return service.listUsers(role, storeId, keyword);
+        return service.listUsers(role, storeId, keyword, page, size);
     }
 
     @PutMapping("/{id}/assign-store")

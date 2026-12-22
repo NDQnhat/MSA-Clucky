@@ -14,6 +14,7 @@ BACKEND = (
     "cart-order-service", "payment-service", "promotion-loyalty-service", "shipping-service",
     "notification-service", "review-report-service", "audit-service", "api-gateway",
 )
+PYTHON_BACKEND = ("ai-assistant-service",)
 FRONTEND = {"customer": "nextjs", "admin": "react"}
 IMAGE_PATTERN = r"ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+/[a-z0-9-]+:input-[a-f0-9]{64}"
 
@@ -21,6 +22,8 @@ IMAGE_PATTERN = r"ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+/[a-z0-9-]+:input-[a-f0-9]{6
 def build_args(service, environment, backend):
     if service in BACKEND:
         return {"SERVICE_NAME": service}
+    if service in PYTHON_BACKEND:
+        return {}
     if service == "admin":
         return {"VITE_API_URL": environment.get("PUBLIC_API_URL", ""),
                 "VITE_MAPBOX_ACCESS_TOKEN": backend.get("VITE_MAPBOX_ACCESS_TOKEN", "")}
@@ -49,7 +52,9 @@ def fingerprint(service, files, arguments, refresh=""):
             include |= name == "deploy/backend/runtime.Dockerfile"
             if name.startswith("backend/"):
                 component = name.split("/")[1]
-                include |= component not in BACKEND or component == service or name.endswith(".gradle")
+                include |= (component not in BACKEND and component not in PYTHON_BACKEND) or component == service or name.endswith(".gradle")
+        elif service in PYTHON_BACKEND:
+            include |= name.startswith(f"backend/{service}/")
         else:
             include |= name.startswith(f"frontend/{FRONTEND[service]}/")
         if include:
@@ -84,7 +89,7 @@ def plan():
     configuration = subprocess.check_output(["git", "rev-parse", "HEAD:config-repo"], text=True).strip()
     images = {}
     builds = []
-    for service in (*FRONTEND, *BACKEND):
+    for service in (*FRONTEND, *BACKEND, *PYTHON_BACKEND):
         arguments = build_args(service, os.environ, backend)
         if any(any(ord(char) < 32 for char in value) for value in arguments.values()):
             raise ValueError("Build arguments cannot contain control characters")
@@ -105,13 +110,17 @@ def select_build(index):
     if not index.isdecimal() or int(index) >= len(release["builds"]):
         raise ValueError("Invalid build index")
     service = release["builds"][int(index)]
-    if service not in (*BACKEND, *FRONTEND):
+    if service not in (*BACKEND, *PYTHON_BACKEND, *FRONTEND):
         raise ValueError("Unknown image service")
     image = release["images"][service]["image"]
     if not re.fullmatch(IMAGE_PATTERN, image):
         raise ValueError("Invalid registry image reference")
-    context = "backend" if service in BACKEND else f"frontend/{FRONTEND[service]}"
-    dockerfile = "deploy/backend/runtime.Dockerfile" if service in BACKEND else f"{context}/Dockerfile"
+    if service in BACKEND:
+        context, dockerfile = "backend", "deploy/backend/runtime.Dockerfile"
+    elif service in PYTHON_BACKEND:
+        context, dockerfile = f"backend/{service}", f"backend/{service}/Dockerfile"
+    else:
+        context, dockerfile = f"frontend/{FRONTEND[service]}", f"frontend/{FRONTEND[service]}/Dockerfile"
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         for name, value in {"service": service, "context": context, "dockerfile": dockerfile, "image": image}.items():
             output.write(f"{name}={value}\n")
@@ -119,7 +128,7 @@ def select_build(index):
 
 def bundle():
     release = json.loads(Path("release-plan.json").read_text())
-    if set(release["images"]) != set(BACKEND) | set(FRONTEND):
+    if set(release["images"]) != set(BACKEND) | set(PYTHON_BACKEND) | set(FRONTEND):
         raise ValueError("Release must contain every service")
     configuration = release["configuration"]
     if not re.fullmatch(r"[a-f0-9]{40}", configuration):
@@ -138,7 +147,7 @@ def bundle():
         f"${{VPS_WORKDIR}}/backend/configs/{configuration}:/config-repo:ro"
     ]
     services["identity-service"]["labels"]["com.clucky.firebase-credential"] = "${FIREBASE_CREDENTIAL_REVISION:?Credential revision is required}"
-    for directory, names in (("backend-bundle", BACKEND), ("bundle", FRONTEND)):
+    for directory, names in (("backend-bundle", (*BACKEND, *PYTHON_BACKEND)), ("bundle", FRONTEND)):
         Path(directory).mkdir(exist_ok=True)
         Path(directory, "images.json").write_text(json.dumps({"services": {name: services[name] for name in names}}, indent=2) + "\n")
     Path("backend-bundle/configuration-revision").write_text(configuration + "\n")

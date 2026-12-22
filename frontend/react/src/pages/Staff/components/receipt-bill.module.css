@@ -450,9 +450,22 @@
   }
 
   .actionsToolbar,
-  .zigzagBottom,
-  .modalOverlay {
+  .zigzagBottom {
     display: none !important;
+  }
+
+  .modalOverlay {
+    position: static !important;
     background: transparent !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+  }
+
+  .modalWindow,
+  .paperScrollContainer {
+    max-height: none !important;
+    max-width: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
   }
 }

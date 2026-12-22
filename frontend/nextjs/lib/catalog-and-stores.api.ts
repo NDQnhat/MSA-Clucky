@@ -103,7 +103,6 @@ export function comboAsProduct(combo: ComboItem): ProductItem {
     slug: `combo-${combo.id}`,
     name: combo.name,
     nameI18n: combo.nameI18n,
-    categoryId: 3,
     categoryName: "Combo",
     categoryNameI18n: { vi: "Combo", en: "Combos" },
     category: "Combo",

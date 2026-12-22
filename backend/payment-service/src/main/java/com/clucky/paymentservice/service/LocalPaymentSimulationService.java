@@ -9,6 +9,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -16,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** Local-only payment fixture. Never enabled in a deployed environment. */
 @Service
+@Profile("!prod")
 @ConditionalOnProperty(name = "payment.local-simulation.enabled", havingValue = "true")
 public class LocalPaymentSimulationService {
     private final JdbcTemplate jdbc;

@@ -47,5 +47,6 @@
   "bullet": "Danh sách",
   "link": "Chèn liên kết",
   "linkPrompt": "Nhập địa chỉ https://",
+  "linkInvalid": "Vui lòng nhập địa chỉ http:// hoặc https:// hợp lệ.",
   "noChanges": "Nội dung đang hiển thị là bản nháp gần nhất."
 }

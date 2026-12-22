@@ -15,7 +15,7 @@ import { message } from "../../../components/feedback";
 import { useAuth } from "../../../context/AuthContext";
 import { useOrders } from "../../../context/OrderContext";
 import type { StaffOrder } from "../../../mocks/mockStaffOrders";
-import { paymentsApi } from "../../../lib/api";
+import { getErrorMessage, paymentsApi } from "../../../lib/api";
 import { fulfillmentShortLabel, getFulfillmentMode } from "../../../lib/order-fulfillment";
 import { pickLocalized } from "../../../lib/bilingual";
 import styles from "./receipt-bill.module.css";
@@ -48,6 +48,8 @@ export const ReceiptBillModal: React.FC<ReceiptBillModalProps> = ({
   const [mode, setMode] = useState<"RECEIPT" | "KOT">(initialMode);
   const [isPaperFeeding, setIsPaperFeeding] = useState<boolean>(false);
   const [printCount, setPrintCount] = useState<number>(0);
+  const [printError, setPrintError] = useState<string>("");
+  const printingLockRef = useRef<boolean>(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -55,6 +57,8 @@ export const ReceiptBillModal: React.FC<ReceiptBillModalProps> = ({
       setMode(initialMode);
       setPrintCount(order.printCount || 0);
       setIsPaperFeeding(false);
+      setPrintError("");
+      printingLockRef.current = false;
     }
   }, [open, order, initialMode]);
 
@@ -69,69 +73,94 @@ export const ReceiptBillModal: React.FC<ReceiptBillModalProps> = ({
   const formattedQueue = `#${String(order.queueNumber || 0).padStart(3, "0")}`;
   const isReprint = printCount >= 1;
 
-  // Print simulation action
   const handlePrint = async (printMode: "RECEIPT" | "KOT") => {
+    if (printingLockRef.current) return;
+    printingLockRef.current = true;
     setIsPaperFeeding(true);
+    setPrintError("");
 
-    let updatedCount = printCount + 1;
-
-    if (printMode === "RECEIPT") {
-      try {
-        let rId = order.receiptId;
-        if (!rId && order.orderCode) {
-          const fetched = await paymentsApi
-            .getReceiptByOrderCode(order.orderCode)
-            .catch(() => null);
-          if (fetched?.id) {
-            rId = fetched.id;
-          }
-        }
-        if (rId) {
-          const printRes = await paymentsApi.trackPrint(rId).catch(() => null);
-          if (printRes?.printCount) {
-            updatedCount = printRes.printCount;
-          }
-        }
-      } catch (err) {
-        console.warn("receipt print tracking failed:", err);
-      }
-    }
-
-    setTimeout(() => {
-      setPrintCount(updatedCount);
-      onPrintSuccess?.(order.id, updatedCount);
-
+    try {
       if (printMode === "RECEIPT") {
-        message.success(
-          isReprint
-            ? t("business:receipt.reprintedSuccess", { count: updatedCount })
-            : t("business:receipt.printedSuccess"),
-        );
+        try {
+          let rId = order.receiptId;
+          if (!rId && order.orderCode) {
+            const fetched = await paymentsApi.getReceiptByOrderCode(order.orderCode);
+            if (fetched?.id) {
+              rId = fetched.id;
+            }
+          }
+          if (rId) {
+            const printRes = await paymentsApi.trackPrint(rId);
+            if (typeof printRes?.printCount === "number" && printRes.printCount > 0) {
+              const updatedCount = printRes.printCount;
+              setPrintCount(updatedCount);
+              onPrintSuccess?.(order.id, updatedCount);
+              message.success(
+                isReprint
+                  ? t("business:receipt.reprintedSuccess", { count: updatedCount })
+                  : t("business:receipt.printedSuccess"),
+              );
+            }
+          }
+        } catch (err) {
+          const detail = getErrorMessage(err);
+          const errorText = t("admin:ui.receiptTrackError", { detail });
+          setPrintError(errorText);
+          message.error(errorText);
+        }
       } else {
         message.success(t("business:receipt.kotPrintedSuccess"));
       }
 
+      if (typeof window !== "undefined" && typeof window.print === "function") {
+        window.print();
+      }
+    } finally {
       setIsPaperFeeding(false);
-    }, 400);
+      printingLockRef.current = false;
+    }
   };
 
-  const nowString = new Date().toLocaleString(lang.startsWith("en") ? "en-US" : "vi-VN", {
+  const dateLocale = lang.startsWith("en") ? "en-US" : "vi-VN";
+  const nowString = new Intl.DateTimeFormat(dateLocale, {
+    timeZone: "Asia/Ho_Chi_Minh",
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-  });
+  }).format(new Date());
 
   const createdAtDate = order.createdAt ? new Date(order.createdAt) : null;
   const orderDateLabel =
     createdAtDate && !Number.isNaN(createdAtDate.getTime())
-      ? new Intl.DateTimeFormat(lang.startsWith("en") ? "en-US" : "vi-VN", {
+      ? new Intl.DateTimeFormat(dateLocale, {
           timeZone: "Asia/Ho_Chi_Minh",
           day: "2-digit",
           month: "2-digit",
           year: "numeric",
+        }).format(createdAtDate)
+      : "";
+  const placedAtLabel =
+    createdAtDate && !Number.isNaN(createdAtDate.getTime())
+      ? new Intl.DateTimeFormat(dateLocale, {
+          timeZone: "Asia/Ho_Chi_Minh",
+          day: "2-digit",
+          month: "2-digit",
+          year: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        }).format(createdAtDate)
+      : nowString;
+  const kotTimeLabel =
+    createdAtDate && !Number.isNaN(createdAtDate.getTime())
+      ? new Intl.DateTimeFormat(dateLocale, {
+          timeZone: "Asia/Ho_Chi_Minh",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
         }).format(createdAtDate)
       : "";
 
@@ -145,7 +174,8 @@ export const ReceiptBillModal: React.FC<ReceiptBillModalProps> = ({
               <button
                 type="button"
                 className={`${styles.actionBtn} ${styles.printBtn}`}
-                onClick={() => handlePrint("RECEIPT")}
+                disabled={isPaperFeeding}
+                onClick={() => void handlePrint("RECEIPT")}
                 title={t("business:receipt.printReceiptTitle")}
               >
                 <Printer size={16} />
@@ -170,7 +200,8 @@ export const ReceiptBillModal: React.FC<ReceiptBillModalProps> = ({
               <button
                 type="button"
                 className={`${styles.actionBtn} ${styles.kotBtn}`}
-                onClick={() => handlePrint("KOT")}
+                disabled={isPaperFeeding}
+                onClick={() => void handlePrint("KOT")}
                 title={t("business:receipt.printKotTitle")}
               >
                 <Printer size={16} />
@@ -199,6 +230,25 @@ export const ReceiptBillModal: React.FC<ReceiptBillModalProps> = ({
             <span>{t("common:close")}</span>
           </button>
         </div>
+
+        {printError && (
+          <div
+            role="alert"
+            style={{
+              width: "100%",
+              padding: "8px 12px",
+              borderRadius: 10,
+              backgroundColor: "#FEF3F2",
+              border: "1px solid #FECDCA",
+              color: "#B42318",
+              fontSize: 12,
+              fontWeight: 600,
+              boxSizing: "border-box",
+            }}
+          >
+            {printError}
+          </div>
+        )}
 
         {/* Paper Scroll Area */}
         <div className={styles.paperScrollContainer} ref={scrollContainerRef}>
@@ -267,7 +317,7 @@ export const ReceiptBillModal: React.FC<ReceiptBillModalProps> = ({
                 </div>
                 <div className={styles.metaRow}>
                   <span>{t("business:receipt.placedAtLabel")}</span>
-                  <span>{order.createdAt ? new Date(order.createdAt).toLocaleString(lang.startsWith("en") ? "en-US" : "vi-VN") : nowString}</span>
+                  <span>{placedAtLabel}</span>
                 </div>
                 <div className={styles.metaRow}>
                   <span>{t("business:receipt.cashierLabel")}</span>
@@ -417,7 +467,7 @@ export const ReceiptBillModal: React.FC<ReceiptBillModalProps> = ({
                   <div style={{ fontSize: 11, color: "#444444", marginTop: 4 }}>
                     {t("business:receipt.kotBranchLabel")} <strong>{resolvedStoreName}</strong>
                     <br />
-                    {t("business:receipt.kotReceivedLabel")} {order.time || t("business:receipt.nowLabel")} · {order.createdAt ? new Date(order.createdAt).toLocaleTimeString(lang.startsWith("en") ? "en-US" : "vi-VN") : ""}
+                    {t("business:receipt.kotReceivedLabel")} {order.time || t("business:receipt.nowLabel")}{kotTimeLabel ? ` · ${kotTimeLabel}` : ""}
                   </div>
                 </div>
 

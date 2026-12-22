@@ -476,7 +476,11 @@
     "serving": "/phần",
     "thisDishIsTemporarilySoldOut": "Món ăn tạm hết hàng",
     "addedToCart": "Đã thêm vào giỏ hàng!",
-    "addToCart": "Thêm vào giỏ hàng · {value1}"
+    "addToCart": "Thêm vào giỏ hàng · {value1}",
+    "switchStoreTitle": "Đổi chi nhánh đặt món?",
+    "switchStoreDescription": "Giỏ hàng của bạn đang có món từ chi nhánh khác. Xóa giỏ hàng hiện tại và thêm món từ chi nhánh này?",
+    "switchStoreKeep": "Giữ giỏ hàng cũ",
+    "switchStoreConfirm": "Đổi chi nhánh & thêm"
   },
   "shipmentcard": {
     "shipmentCreated": "Đã tạo phiếu giao",
@@ -766,6 +770,7 @@
     "loadError": "Không thể tải danh sách đánh giá lúc này.",
     "retry": "Thử lại",
     "customerLabel": "Khách #{value1}",
+    "verifiedCustomer": "Khách hàng đã mua",
     "storeBadge": "Chi nhánh #{value1}",
     "orderBadge": "Đơn #{value1}",
     "editedTag": "Đã chỉnh sửa",

@@ -46,7 +46,9 @@ class OtpServiceTest {
         assertTrue(code.matches("[0-9]{6}"), "OTP must be 6 digits");
         OtpCode stored = repository.rows.get(0);
         assertNotEquals(code, stored.getCodeHash(), "Plaintext OTP must never be stored");
-        assertEquals(service.verifier(code), stored.getCodeHash());
+        assertEquals(service.verifier(OtpService.PURPOSE_REGISTER, "a@b.com", code), stored.getCodeHash());
+        assertNotEquals(service.verifier(OtpService.PURPOSE_RESET, "a@b.com", code), stored.getCodeHash());
+        assertNotEquals(service.verifier(OtpService.PURPOSE_REGISTER, "other@b.com", code), stored.getCodeHash());
         assertEquals(Duration.ofMinutes(5),
                 Duration.between(stored.getCreatedAt(), stored.getExpiresAt()));
     }

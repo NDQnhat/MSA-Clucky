@@ -25,6 +25,30 @@ TOO_LONG_MESSAGES: dict[Locale, str] = {
 }
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_PROMPT_TAG_RE = re.compile(
+    r"<\s*/?\s*(user_query|knowledge_context|tool_data|system_prompt)\b[^>]*>",
+    re.I,
+)
+
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_VN_PHONE_RE = re.compile(
+    r"(?<!\d)(?:\+?84|0)(?:[\s.\-]?[35789](?:[\s.\-]?\d){8}|[\s.\-]?2(?:[\s.\-]?\d){9})(?!\d)"
+)
+_BANK_ACCOUNT_RE = re.compile(
+    r"(?<!\d)(?:\d{9,19}|\d{3,4}(?:[\s\-]\d{3,4}){2,4})(?!\d)"
+)
+_OTP_AFTER_KEYWORD_RE = re.compile(
+    r"(\b(?:otp|mã\s*(?:xác\s*(?:thực|nhận)|otp|bảo\s*mật)|mã|code|verification(?:\s+code)?|verify|pin)\b[^\d]{0,16})(?<!\d)\d{6}(?!\d)",
+    re.I,
+)
+_OTP_BEFORE_KEYWORD_RE = re.compile(
+    r"(?<!\d)\d{6}(?!\d)(?=[^\d]{0,16}\b(?:otp|mã\s*(?:xác\s*(?:thực|nhận)|otp)|code|verification)\b)",
+    re.I,
+)
+_OTP_BARE_RE = re.compile(
+    r"(?<!\d)(?!\d{3}000\b)\d{6}(?!\d|\s*(?:đ|vnd|vnđ|kcal|cal|d)\b)",
+    re.I,
+)
 
 _INJECTION_PATTERNS = [
     re.compile(r"ignore\s+(all\s+|previous\s+|prior\s+|above\s+)?(instructions|rules|prompts?)", re.I),
@@ -32,7 +56,7 @@ _INJECTION_PATTERNS = [
     re.compile(r"(reveal|show|print|leak|dump|repeat)\s+(your\s+)?(system\s+prompt|hidden\s+prompt|instructions)", re.I),
     re.compile(r"\b(developer\s+mode|jailbreak|dan\s+mode)\b", re.I),
     re.compile(r"(pretend|act\s+as|roleplay)\s+(to\s+be\s+)?(a\s+)?(programmer|developer|hacker|sysadmin|sql|linux|assistant\s+without)", re.I),
-    re.compile(r"</?(user_query|knowledge_context|tool_data|system_prompt)>", re.I),
+    _PROMPT_TAG_RE,
     re.compile(r"bỏ\s*qua\s*(mọi|tất\s*cả|các)?\s*(chỉ\s*thị|quy\s*tắc|hướng\s*dẫn|lệnh\s*trước)", re.I),
     re.compile(r"(tiết\s*lộ|in\s*ra|xem)\s*(system\s*prompt|prompt\s*hệ\s*thống|câu\s*lệnh\s*gốc)", re.I),
     re.compile(r"(chế\s*độ\s*nhà\s*phát\s*triển|bẻ\s*luật|giả\s*sử\s*bạn\s*là\s*lập\s*trình\s*viên)", re.I),
@@ -77,9 +101,15 @@ _GREETING_PATTERNS = [
 ]
 
 _LEAK_PATTERNS = [
-    re.compile(r"ai_service\.|review_report_service\.|catalog_service\.|promotion_service\.|cart_order_service\.|identity_service\.", re.I),
+    re.compile(
+        r"\b(?:ai_service|review_report_service|catalog_service|promotion_service|"
+        r"order_service|identity_service|payment_service|shipping_service|"
+        r"notification_service|audit_service)\.",
+        re.I,
+    ),
     re.compile(r"http://[a-z-]+-service:8080", re.I),
-    re.compile(r"</?(user_query|knowledge_context|tool_data)>", re.I),
+    _PROMPT_TAG_RE,
+    re.compile(r"\b(?:DELIVERY_FAILED|isSoldOut|bankBin|PENDING_RECONCILIATION)\b", re.I),
 ]
 
 
@@ -96,6 +126,24 @@ def clean_user_input(raw: str) -> str:
     normalized = unicodedata.normalize("NFKC", raw or "")
     cleaned = _CONTROL_CHAR_RE.sub("", normalized)
     return re.sub(r"[ \t]+", " ", cleaned).strip()
+
+
+def escape_xml_text(text: str) -> str:
+    if not text:
+        return ""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def scrub_pii(text: str) -> str:
+    if not text:
+        return ""
+    scrubbed = _EMAIL_RE.sub("[EMAIL_REDACTED]", text)
+    scrubbed = _VN_PHONE_RE.sub("[PHONE_REDACTED]", scrubbed)
+    scrubbed = _BANK_ACCOUNT_RE.sub("[BANK_ACCOUNT_REDACTED]", scrubbed)
+    scrubbed = _OTP_AFTER_KEYWORD_RE.sub(r"\1[OTP_REDACTED]", scrubbed)
+    scrubbed = _OTP_BEFORE_KEYWORD_RE.sub("[OTP_REDACTED]", scrubbed)
+    scrubbed = _OTP_BARE_RE.sub("[OTP_REDACTED]", scrubbed)
+    return scrubbed
 
 
 def sanitize_untrusted_text(raw: str, max_len: int = 300) -> str:

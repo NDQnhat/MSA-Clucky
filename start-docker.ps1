@@ -36,6 +36,8 @@ if (!(Test-Path -LiteralPath $localEnv)) {
         $random.GetBytes($bytes)
         $databasePassword = [Convert]::ToBase64String($bytes)
         $random.GetBytes($bytes)
+        $redisPassword = [Convert]::ToBase64String($bytes)
+        $random.GetBytes($bytes)
         $jwtSecret = [Convert]::ToBase64String($bytes)
     } finally {
         $random.Dispose()
@@ -46,6 +48,7 @@ if (!(Test-Path -LiteralPath $localEnv)) {
         'POSTGRES_USER=clucky'
         'DB_NAME=clucky'
         "POSTGRES_PASSWORD='$databasePassword'"
+        "REDIS_PASSWORD='$redisPassword'"
         "JWT_SECRET='$jwtSecret'"
         "FIREBASE_PROJECT_ID=$($credential.project_id)"
         'FRONTEND_CUSTOMER_URL=http://localhost:3000'
@@ -55,6 +58,17 @@ if (!(Test-Path -LiteralPath $localEnv)) {
     )
     [IO.File]::WriteAllLines($localEnv, $values, [Text.UTF8Encoding]::new($false))
     Write-Host 'Created private .env.docker; keep it for subsequent starts (database credentials must stay unchanged).'
+} elseif ((Get-Content -LiteralPath $localEnv -Raw) -notmatch '(?m)^REDIS_PASSWORD=') {
+    $random = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $bytes = New-Object byte[] 32
+        $random.GetBytes($bytes)
+        $redisPassword = [Convert]::ToBase64String($bytes)
+    } finally {
+        $random.Dispose()
+    }
+    Add-Content -LiteralPath $localEnv -Value "`nREDIS_PASSWORD='$redisPassword'" -Encoding UTF8
+    Write-Host 'Added generated REDIS_PASSWORD to existing .env.docker.'
 }
 $previousSpringProfile = $env:SPRING_PROFILES_ACTIVE
 $hadSpringProfile = Test-Path Env:SPRING_PROFILES_ACTIVE

@@ -294,6 +294,12 @@ public class StoreDto {
         public Double getLongitude() { return longitude; }
         public void setLongitude(Double longitude) { this.longitude = longitude; }
 
+        @AssertTrue
+        public boolean isCoordinatePairValid() {
+            return (latitude == null && longitude == null) || (latitude != null && longitude != null
+                    && Double.isFinite(latitude) && Double.isFinite(longitude));
+        }
+
         public LocalizedText getDeliveryArea() { return deliveryArea != null ? deliveryArea : deliveryAreaI18n; }
         public void setDeliveryArea(LocalizedText deliveryArea) { this.deliveryArea = deliveryArea; }
 

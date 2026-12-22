@@ -63,7 +63,12 @@ public class ReviewService {
     @Transactional(readOnly = true)
     public ProductReviewSummaryDto getProductReviews(Long productId) {
         List<Review> reviews = reviewRepository.findByProductIdAndStatusOrderByCreatedAtDesc(productId, ReviewStatus.VISIBLE);
-        List<ReviewDto> dtoList = toDtosWithReplies(reviews);
+        List<ReviewDto> dtoList = toDtosWithReplies(reviews).stream()
+                .map(dto -> new ReviewDto(
+                        dto.id(), null, dto.productId(), null, dto.storeId(),
+                        dto.rating(), dto.comment(), dto.status(), dto.version(),
+                        dto.createdAt(), dto.updatedAt(), dto.deletedAt(), dto.replies()))
+                .toList();
 
         double avg = reviews.isEmpty() ? 0.0 :
                 reviews.stream().mapToInt(Review::getRating).average().orElse(0.0);
@@ -201,11 +206,25 @@ public class ReviewService {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
         }
 
-        reviewRepository.delete(review);
-        log.info("Deleted review #{} by customer #{}", reviewId, customerId);
+        ReviewStatus previousStatus = review.getStatus();
+        review.setStatus(ReviewStatus.DELETED);
+        review.setUpdatedAt(java.time.OffsetDateTime.now());
+        reviewRepository.save(review);
+        if (auditOutbox != null) {
+            CurrentActor customerActor = new CurrentActor(customerId, Role.CUSTOMER, review.getStoreId());
+            auditOutbox.record(
+                    customerActor,
+                    review.getStoreId(),
+                    "REVIEW_DELETED_BY_CUSTOMER",
+                    reviewId,
+                    Map.of("status", previousStatus.name()),
+                    Map.of("status", ReviewStatus.DELETED.name())
+            );
+        }
+        log.info("Soft-deleted review #{} by customer #{}", reviewId, customerId);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public PageResponse<ReviewDto> listModerationReviews(
             Long requestedStoreId,
             ReviewStatus status,
@@ -218,7 +237,6 @@ public class ReviewService {
     ) {
         CurrentActor actor = CurrentActor.require();
         Long effectiveStoreId = authorizeModerationScope(actor, requestedStoreId);
-        resolveMissingStoreIds();
 
         if (actor.role() != Role.ADMIN && status == ReviewStatus.DELETED) {
             return new PageResponse<>(List.of(), page, size, 0L, 0);
@@ -278,11 +296,10 @@ public class ReviewService {
                 reviewPage.getTotalElements(), reviewPage.getTotalPages());
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public ReviewModerationSummaryDto getModerationSummary(Long requestedStoreId) {
         CurrentActor actor = CurrentActor.require();
         Long effectiveStoreId = authorizeModerationScope(actor, requestedStoreId);
-        resolveMissingStoreIds();
 
         long visibleCount;
         long hiddenCount;
@@ -531,13 +548,19 @@ public class ReviewService {
         }
     }
 
-    private void resolveMissingStoreIds() {
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${clucky.reviews.backfill-interval-ms:60000}")
+    @Transactional
+    public void resolveMissingStoreIds() {
         List<Review> unresolved = reviewRepository.findByStoreIdIsNull();
         if (unresolved == null || unresolved.isEmpty()) {
             return;
         }
         Map<Long, Long> resolvedByOrderId = new LinkedHashMap<>();
+        int processed = 0;
         for (Review item : unresolved) {
+            if (processed >= 25) {
+                break;
+            }
             Long orderId = item.getOrderId();
             if (orderId == null) {
                 continue;
@@ -549,6 +572,7 @@ public class ReviewService {
                 }
                 continue;
             }
+            processed++;
             try {
                 Long resolvedStoreId = orderServiceClient.getOrderStoreId(orderId);
                 resolvedByOrderId.put(orderId, resolvedStoreId);

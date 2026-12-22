@@ -29,12 +29,25 @@ public class BrowserSessionConfig {
             "/api/auth/branch/challenge", "/api/auth/branch/finish");
     private final List<String> customerOrigins;
     private final List<String> adminOrigins;
+    private final TrustedProxyResolver trustedProxies;
 
+    public BrowserSessionConfig(List<String> customerOrigins, List<String> adminOrigins) {
+        this(customerOrigins, adminOrigins, TrustedProxyResolver.DEFAULT_CIDRS);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public BrowserSessionConfig(
             @Value("${clucky.auth.customer-origins}") List<String> customerOrigins,
-            @Value("${clucky.auth.admin-origins}") List<String> adminOrigins) {
+            @Value("${clucky.auth.admin-origins}") List<String> adminOrigins,
+            @Value("${clucky.security.trusted-proxy-cidrs:127.0.0.1/32,::1/128}") List<String> trustedProxyCidrs) {
         this.customerOrigins = customerOrigins.stream().map(BrowserSessionConfig::normalizeOrigin).toList();
         this.adminOrigins = adminOrigins.stream().map(BrowserSessionConfig::normalizeOrigin).toList();
+        List<String> parsedCidrs = trustedProxyCidrs.stream()
+                .flatMap(entry -> java.util.Arrays.stream(entry.split(",")))
+                .map(String::trim)
+                .filter(entry -> !entry.isEmpty())
+                .toList();
+        this.trustedProxies = new TrustedProxyResolver(parsedCidrs);
     }
 
     @Bean
@@ -96,30 +109,35 @@ public class BrowserSessionConfig {
                 return exchange.getResponse().writeWith(reactor.core.publisher.Mono.just(
                         exchange.getResponse().bufferFactory().wrap(body)));
             }
-            String clientIp = clientIp(request);
+            String clientIp = trustedProxies.resolveClientIp(request);
             var forwarded = request.mutate().headers(headers -> {
                 // Never trust a browser-supplied value. The gateway overwrites this
-                // internal header with the address of the connected peer.
+                // internal header with the resolved client IP (honoring X-Real-IP only
+                // from configured trusted proxy CIDRs).
                 headers.remove("X-Clucky-Client-IP");
                 if (clientIp != null && !clientIp.isBlank()) headers.set("X-Clucky-Client-IP", clientIp);
                 if (authMutation || client != null) headers.remove(HttpHeaders.AUTHORIZATION);
                 boolean publicReadOnlyCustomerPath = !admin
-                        && request.getMethod() == org.springframework.http.HttpMethod.GET
-                        && (path.equals("/api/stores") || path.matches("/api/stores/\\d+")
-                            || path.startsWith("/api/catalog/categories")
-                            || path.startsWith("/api/catalog/products")
-                            || path.startsWith("/api/catalog/combos")
-                            || path.startsWith("/api/locations/")
-                            || path.equals("/api/loyalty/policy")
-                            || path.startsWith("/api/legal/public/")
-                            || path.equals("/api/promotions/banners")
-                            || path.equals("/api/promotions/vouchers/available")
-                            || path.matches("/api/reviews/products/\\d+")
-                            || path.startsWith("/api/reports/public/")
-                            || path.equals("/api/assistant/health"));
+                        && ((request.getMethod() == org.springframework.http.HttpMethod.GET
+                            && (path.equals("/api/stores") || path.matches("/api/stores/\\d+")
+                                || path.startsWith("/api/catalog/categories")
+                                || path.startsWith("/api/catalog/products")
+                                || path.startsWith("/api/catalog/combos")
+                                || path.startsWith("/api/locations/")
+                                || path.equals("/api/loyalty/policy")
+                                || path.startsWith("/api/legal/public/")
+                                || path.equals("/api/promotions/banners")
+                                || path.equals("/api/promotions/vouchers/available")
+                                || path.matches("/api/reviews/products/\\d+")
+                                || path.startsWith("/api/reports/public/")
+                                || path.equals("/api/assistant/health")
+                                || path.equals("/api/assistant/history")))
+                        || (request.getMethod() == org.springframework.http.HttpMethod.POST
+                            && path.equals("/api/assistant/chat")));
                 // Auth mutations still need the access cookie when the endpoint is
                 // protected (for example, changing a session limit). Public read-only
-                // storefront endpoints must not fail with 401 when a stale cookie exists.
+                // storefront and guest assistant endpoints must not fail with 401 when
+                // a stale cookie exists.
                 if (!publicAuthMutation && !publicReadOnlyCustomerPath && client != null && cookie != null) {
                     headers.setBearerAuth(cookie.getValue());
                 }
@@ -131,19 +149,6 @@ public class BrowserSessionConfig {
 
     private static String normalizeOrigin(String origin) {
         return origin.strip().toLowerCase(Locale.ROOT).replaceAll("/+$", "");
-    }
-
-    private static String clientIp(org.springframework.http.server.reactive.ServerHttpRequest request) {
-        // The deployed Nginx reverse proxy overwrites X-Real-IP with $remote_addr;
-        // the gateway is bound to localhost so browsers cannot supply this header directly.
-        String proxyAddress = request.getHeaders().getFirst("X-Real-IP");
-        if (proxyAddress != null) {
-            String normalized = proxyAddress.trim();
-            if (normalized.length() <= 45 && normalized.matches("[0-9A-Fa-f:.]+")) return normalized;
-        }
-        var remoteAddress = request.getRemoteAddress();
-        return remoteAddress == null || remoteAddress.getAddress() == null
-                ? null : remoteAddress.getAddress().getHostAddress();
     }
 
     private static String refererOrigin(String referer) {

@@ -20,10 +20,14 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.discovery.DiscoveryClient;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -31,7 +35,9 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
@@ -47,13 +53,22 @@ public class BankAccountService {
     private final ObjectMapper mapper;
     private final DiscoveryClient discovery;
     private final RestClient catalog;
+    private final TransactionTemplate transaction;
     private final boolean keyConfigured;
 
     public BankAccountService(JdbcTemplate jdbc, ObjectMapper mapper, DiscoveryClient discovery,
             RestClient.Builder builder, @Value("${payment.sepay.api-key:}") String key) {
+        this(jdbc, mapper, discovery, builder, key, null);
+    }
+
+    @Autowired
+    public BankAccountService(JdbcTemplate jdbc, ObjectMapper mapper, DiscoveryClient discovery,
+            RestClient.Builder builder, @Value("${payment.sepay.api-key:}") String key,
+            PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.discovery = discovery;
+        this.transaction = transactionManager == null ? null : new TransactionTemplate(transactionManager);
         var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build());
         factory.setReadTimeout(Duration.ofSeconds(5));
         this.catalog = builder.requestFactory(factory).build();
@@ -62,6 +77,10 @@ public class BankAccountService {
                 && !normalizedKey.contains("replace-")
                 && !normalizedKey.contains("placeholder")
                 && !normalizedKey.contains("change-me");
+    }
+
+    private <T> T inTx(Supplier<T> action) {
+        return transaction == null ? action.get() : transaction.execute(status -> action.get());
     }
 
     @Transactional(readOnly = true)
@@ -78,22 +97,35 @@ public class BankAccountService {
         Details details = new Details(request.bankName().strip(), request.bankCode().toUpperCase(Locale.ROOT),
                 request.accountNo(), request.accountName().strip(), request.active(), request.version());
         String hash = hash("account:" + id, details);
-        lock();
+        lockOperation(actor, key);
         Account replay = replay(actor, key, hash, Account.class);
         if (replay != null) return replay;
         Account result;
-        if (id == null) {
-            if (details.version() != 0) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
-            result = jdbc.queryForObject("INSERT INTO payment_service.bank_accounts_config "
-                    + "(bank_name,bank_code,account_no,account_name,is_active) VALUES (?,?,?,?,?) RETURNING *", ACCOUNT,
-                    details.bankName(), details.bankCode(), details.accountNo(), details.accountName(), details.active());
-        } else {
-            account(id);
-            List<Account> updated = jdbc.query("UPDATE payment_service.bank_accounts_config SET bank_name=?,bank_code=?,"
-                    + "account_no=?,account_name=?,is_active=?,version=version+1 WHERE id=? AND version=? RETURNING *", ACCOUNT,
-                    details.bankName(), details.bankCode(), details.accountNo(), details.accountName(), details.active(), id, details.version());
-            if (updated.isEmpty()) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
-            result = updated.getFirst();
+        try {
+            if (id == null) {
+                if (details.version() != 0) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+                result = jdbc.queryForObject("INSERT INTO payment_service.bank_accounts_config "
+                        + "(bank_name,bank_code,account_no,account_name,is_active) VALUES (?,?,?,?,?) RETURNING *", ACCOUNT,
+                        details.bankName(), details.bankCode(), details.accountNo(), details.accountName(), details.active());
+            } else {
+                Account existing = accountForUpdate(id);
+                if (existing.version() != details.version()) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+                boolean identityOrActiveChanged = (existing.active() && !details.active())
+                        || !Objects.equals(existing.bankCode(), details.bankCode())
+                        || !Objects.equals(existing.accountNo(), details.accountNo());
+                if (identityOrActiveChanged && hasActiveLivePayment(existing)) {
+                    throw new ApiException(ErrorCode.RESOURCE_CONFLICT,
+                            "Không thể vô hiệu hóa hoặc đổi mã ngân hàng/số tài khoản khi vẫn còn giao dịch QR đang chờ thanh toán.");
+                }
+                List<Account> updated = jdbc.query("UPDATE payment_service.bank_accounts_config SET bank_name=?,bank_code=?,"
+                        + "account_no=?,account_name=?,is_active=?,version=version+1 WHERE id=? AND version=? RETURNING *", ACCOUNT,
+                        details.bankName(), details.bankCode(), details.accountNo(), details.accountName(), details.active(), id, details.version());
+                if (updated.isEmpty()) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+                result = updated.getFirst();
+            }
+        } catch (DuplicateKeyException duplicate) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT,
+                    "Tài khoản ngân hàng với mã ngân hàng và số tài khoản này đã tồn tại.");
         }
         record(actor, key, hash, result, id == null ? "BANK_ACCOUNT_CREATED" : "BANK_ACCOUNT_UPDATED",
                 "BANK_ACCOUNT", result.id(), null, result.version(), null);
@@ -104,11 +136,11 @@ public class BankAccountService {
     public Account delete(long id, UUID key) {
         CurrentActor actor = requireAdmin();
         String hash = hash("account-delete:" + id, id);
-        lock();
+        lockOperation(actor, key);
         Account replay = replay(actor, key, hash, Account.class);
         if (replay != null) return replay;
 
-        Account existing = account(id);
+        Account existing = accountForUpdate(id);
         List<Long> assignedStores = jdbc.queryForList(
                 "SELECT store_id FROM payment_service.store_bank_accounts WHERE bank_account_id=? ORDER BY store_id",
                 Long.class, id);
@@ -151,33 +183,52 @@ public class BankAccountService {
         return List.copyOf(banks);
     }
 
-    @Transactional
     public Assignment assign(long storeId, AssignmentRequest request, UUID key) {
         CurrentActor actor = requireAdmin();
         String hash = hash("assignment:" + storeId, request);
-        lock();
-        Assignment replay = replay(actor, key, hash, Assignment.class);
-        if (replay != null) return replay;
+        Assignment preReplay = replay(actor, key, hash, Assignment.class);
+        if (preReplay != null) return preReplay;
         verifyStore(storeId);
-        if (request.bankAccountId() != null) {
-            Account selected = account(request.bankAccountId());
-            if (!selected.active() || selected.bankCode() == null) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
-        }
-        List<Assignment> existing = jdbc.query("SELECT * FROM payment_service.store_bank_accounts WHERE store_id=?",
-                ASSIGNMENT, storeId);
-        Assignment current = existing.isEmpty() ? new Assignment(storeId, null, 0) : existing.getFirst();
-        if (current.version() != request.version()) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
-        jdbc.update("INSERT INTO payment_service.store_bank_accounts(store_id,bank_account_id,version) VALUES (?,?,1) "
-                + "ON CONFLICT(store_id) DO UPDATE SET bank_account_id=EXCLUDED.bank_account_id,"
-                + "version=store_bank_accounts.version+1,updated_at=now()", storeId, request.bankAccountId());
-        Assignment result = new Assignment(storeId, request.bankAccountId(), current.version() + 1);
-        record(actor, key, hash, result, "BANK_ACCOUNT_ASSIGNED", "STORE", storeId, storeId, result.version(), current.bankAccountId());
-        return result;
+        return inTx(() -> {
+            lockOperation(actor, key);
+            Assignment replay = replay(actor, key, hash, Assignment.class);
+            if (replay != null) return replay;
+            lockStore(storeId);
+            if (request.bankAccountId() != null) {
+                Account selected = accountForShare(request.bankAccountId());
+                if (!selected.active() || selected.bankCode() == null) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+            }
+            List<Assignment> existing = jdbc.query("SELECT * FROM payment_service.store_bank_accounts WHERE store_id=?",
+                    ASSIGNMENT, storeId);
+            Assignment current = existing.isEmpty() ? new Assignment(storeId, null, 0) : existing.getFirst();
+            if (current.version() != request.version()) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+            jdbc.update("INSERT INTO payment_service.store_bank_accounts(store_id,bank_account_id,version) VALUES (?,?,1) "
+                    + "ON CONFLICT(store_id) DO UPDATE SET bank_account_id=EXCLUDED.bank_account_id,"
+                    + "version=store_bank_accounts.version+1,updated_at=now()", storeId, request.bankAccountId());
+            Assignment result = new Assignment(storeId, request.bankAccountId(), current.version() + 1);
+            record(actor, key, hash, result, "BANK_ACCOUNT_ASSIGNED", "STORE", storeId, storeId, result.version(), current.bankAccountId());
+            return result;
+        });
     }
 
-    private Account account(long id) {
-        return jdbc.query("SELECT * FROM payment_service.bank_accounts_config WHERE id=?", ACCOUNT, id)
+    private Account accountForUpdate(long id) {
+        return jdbc.query("SELECT * FROM payment_service.bank_accounts_config WHERE id=? FOR UPDATE", ACCOUNT, id)
                 .stream().findFirst().orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+    }
+
+    private Account accountForShare(long id) {
+        return jdbc.query("SELECT * FROM payment_service.bank_accounts_config WHERE id=? FOR SHARE", ACCOUNT, id)
+                .stream().findFirst().orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+    }
+
+    private boolean hasActiveLivePayment(Account existing) {
+        if (existing.bankCode() == null || existing.accountNo() == null) return false;
+        Boolean active = jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM payment_service.payments "
+                        + "WHERE live_payment AND status='PENDING' AND expires_at > now() "
+                        + "AND bank_code=? AND account_no=?)",
+                Boolean.class, existing.bankCode(), existing.accountNo());
+        return Boolean.TRUE.equals(active);
     }
 
     private void verifyStore(long storeId) {
@@ -201,7 +252,15 @@ public class BankAccountService {
         return actor;
     }
 
-    private void lock() { jdbc.execute("SELECT pg_advisory_xact_lock(192616)"); }
+    private void lockOperation(CurrentActor actor, UUID key) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class,
+                "bank-operation:" + actor.userId() + ":" + key);
+    }
+
+    private void lockStore(long storeId) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class,
+                "payment-store:" + storeId);
+    }
 
     private <Result> Result replay(CurrentActor actor, UUID key, String hash, Class<Result> type) {
         var records = jdbc.queryForList("SELECT request_hash,response::text FROM payment_service.bank_operations "

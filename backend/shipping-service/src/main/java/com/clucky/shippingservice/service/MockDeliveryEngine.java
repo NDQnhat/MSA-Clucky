@@ -103,13 +103,38 @@ public class MockDeliveryEngine {
         if (!"READY".equals(status)) {
             if (Set.of("CANCELLED", "DELIVERY_FAILED", "COMPLETED").contains(status)) {
                 long orderId = requiredId(payload, "orderId");
+                if (Set.of("CANCELLED", "DELIVERY_FAILED").contains(status)) {
+                    Map<String, Object> lockedShipment = nullableRow(
+                            "SELECT id,status FROM " + SHIPMENT + " WHERE order_id=? FOR UPDATE", orderId);
+                    List<Map<String, Object>> activeAttempts = jdbc.queryForList(
+                            "SELECT attempt_number FROM " + ATTEMPTS
+                                    + " WHERE order_id=? AND phase IN ('WAITING_RIDER','WALLET_BLOCKED','SHIPPING') FOR UPDATE",
+                            orderId);
+                    String terminalPhase = "CANCELLED".equals(status) ? "CANCELLED" : "CLOSED";
+                    String note = "CANCELLED".equals(status) ? "ORDER_CANCELLED" : "ORDER_DELIVERY_FAILED";
+                    for (Map<String, Object> active : activeAttempts) {
+                        int attemptNumber = ((Number) active.get("attempt_number")).intValue();
+                        if (hasLedger(orderId, attemptNumber, "DEBIT_ADVANCE")
+                                && !hasLedger(orderId, attemptNumber, "CREDIT_RETURN")) {
+                            lockWallet();
+                            jdbc.update("INSERT INTO " + LEDGER + " (order_id,attempt_number,operation,amount) "
+                                    + "VALUES (?,?,'CREDIT_RETURN',?) ON CONFLICT DO NOTHING",
+                                    orderId, attemptNumber, money("DEBIT_ADVANCE", orderId, attemptNumber));
+                        }
+                        jdbc.update("UPDATE " + ATTEMPTS
+                                + " SET phase=?,resolved_at=clock_timestamp(),resolution_note=? "
+                                + "WHERE order_id=? AND attempt_number=?",
+                                terminalPhase, note, orderId, attemptNumber);
+                    }
+                    if ("CANCELLED".equals(status) && lockedShipment != null
+                            && Set.of("CREATED", "ASSIGNED", "SHIPPING").contains(str(lockedShipment, "status"))) {
+                        jdbc.update("UPDATE " + SHIPMENT + " SET status='CANCELLED', updated_at=now() "
+                                + "WHERE order_id=? AND status IN ('CREATED','ASSIGNED','SHIPPING')", orderId);
+                    }
+                }
                 jdbc.update("DELETE FROM " + READY + " r WHERE r.order_id=? AND NOT EXISTS "
                         + "(SELECT 1 FROM " + ATTEMPTS + " a WHERE a.order_id=r.order_id)",
                         orderId);
-                if ("CANCELLED".equals(status)) {
-                    jdbc.update("UPDATE shipping_service.shipments SET status='CANCELLED', updated_at=now() "
-                            + "WHERE order_id=? AND status IN ('CREATED','ASSIGNED')", orderId);
-                }
             }
             return;
         }
@@ -384,19 +409,27 @@ public class MockDeliveryEngine {
     @Scheduled(fixedDelayString = "${clucky.shipping.mock.tick-ms:500}")
     public void reconcileDeadlines() {
         if (!enabled) return;
-        List<Map<String,Object>> due = jdbc.queryForList("SELECT order_id,attempt_number FROM "
-                + ATTEMPTS + " WHERE (phase IN ('WAITING_RIDER','WALLET_BLOCKED') AND assigned_at <= "
-                + "clock_timestamp()-interval '5 seconds') OR (phase='SHIPPING' AND "
-                + "due_at <= clock_timestamp()) ORDER BY assigned_at LIMIT 64");
+        List<Map<String,Object>> due = jdbc.queryForList("SELECT a.order_id,a.attempt_number FROM "
+                + ATTEMPTS + " a JOIN " + SHIPMENT + " s ON s.order_id=a.order_id "
+                + "WHERE s.status NOT IN ('CANCELLED','FAILED','DELIVERED') AND ("
+                + "(a.phase IN ('WAITING_RIDER','WALLET_BLOCKED') AND a.assigned_at <= "
+                + "clock_timestamp()-interval '5 seconds') OR (a.phase='SHIPPING' AND "
+                + "a.due_at <= clock_timestamp())) ORDER BY a.assigned_at LIMIT 64");
         for (Map<String,Object> candidate : due) {
             long orderId = ((Number) candidate.get("order_id")).longValue();
             int number = ((Number) candidate.get("attempt_number")).intValue();
-            transactions.executeWithoutResult(tx -> advance(orderId, number));
+            try {
+                transactions.executeWithoutResult(tx -> advance(orderId, number));
+            } catch (RuntimeException failure) {
+                LOG.warn("event=mock_deadline_advance_failed orderId={} attemptNumber={} reason={}",
+                        orderId, number, failure.getClass().getSimpleName());
+            }
         }
     }
 
     private void advance(long orderId, int number) {
         Map<String,Object> shipment = shipment(orderId, true);
+        if (Set.of("CANCELLED", "FAILED", "DELIVERED").contains(str(shipment, "status"))) return;
         Map<String,Object> attempt = latest(orderId, true);
         if (attempt == null || ((Number) attempt.get("attempt_number")).intValue() != number) return;
         Instant now = now();
@@ -513,26 +546,28 @@ public class MockDeliveryEngine {
     @Scheduled(fixedDelayString = "${clucky.shipping.mock.tick-ms:500}")
     public void publishOutbox() {
         if (!enabled) return;
-        var pending = jdbc.queryForList("SELECT event_id,order_id,envelope::text AS envelope "
-                + "FROM shipping_service.mock_delivery_outbox "
-                + "WHERE published_at IS NULL ORDER BY created_at,event_id LIMIT 40");
-        for (var row : pending) {
-            try {
-                DomainEvent event = events.fromJson((String) row.get("envelope"),
-                        parseJson(row.get("envelope")).path("eventType").asText());
-                kafka.send(events.toRecord(event, row.get("order_id").toString()))
-                        .get(5, TimeUnit.SECONDS);
-                jdbc.update("UPDATE shipping_service.mock_delivery_outbox "
-                        + "SET published_at=clock_timestamp() WHERE event_id=? AND published_at IS NULL",
-                        row.get("event_id"));
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return;
-            } catch (Exception failure) {
-                LOG.warn("event=mock_shipping_outbox_retry reason={}", failure.getClass().getSimpleName());
-                return;
+        transactions.executeWithoutResult(tx -> {
+            var pending = jdbc.queryForList("SELECT event_id,order_id,envelope::text AS envelope "
+                    + "FROM shipping_service.mock_delivery_outbox "
+                    + "WHERE published_at IS NULL ORDER BY created_at,event_id LIMIT 40 FOR UPDATE SKIP LOCKED");
+            for (var row : pending) {
+                try {
+                    DomainEvent event = events.fromJson((String) row.get("envelope"),
+                            parseJson(row.get("envelope")).path("eventType").asText());
+                    kafka.send(events.toRecord(event, row.get("order_id").toString()))
+                            .get(5, TimeUnit.SECONDS);
+                    jdbc.update("UPDATE shipping_service.mock_delivery_outbox "
+                            + "SET published_at=clock_timestamp() WHERE event_id=? AND published_at IS NULL",
+                            row.get("event_id"));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Exception failure) {
+                    LOG.warn("event=mock_shipping_outbox_retry reason={}", failure.getClass().getSimpleName());
+                    return;
+                }
             }
-        }
+        });
     }
 
     /** Repair all historical QR mock debits, including invalid unpaid legacy snapshots. */

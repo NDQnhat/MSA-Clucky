@@ -16,7 +16,7 @@ RELEASE_PATTERN = re.compile(r"releases/([0-9a-f]{40})-[0-9]+-[0-9]+\Z")
 BACKEND = (
     "config-server", "discovery-server", "identity-service", "catalog-store-service",
     "cart-order-service", "payment-service", "promotion-loyalty-service", "shipping-service",
-    "notification-service", "review-report-service", "audit-service", "api-gateway",
+    "notification-service", "review-report-service", "audit-service", "ai-assistant-service", "api-gateway",
 )
 FRONTEND = ("customer", "admin")
 IMAGE_PATTERN = re.compile(r"ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+/[a-z0-9-]+@sha256:[a-f0-9]{64}\Z")

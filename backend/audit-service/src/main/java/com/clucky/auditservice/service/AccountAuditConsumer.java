@@ -50,7 +50,8 @@ public class AccountAuditConsumer {
                     || !positiveId(payload.path("targetId"))
                     || payload.hasNonNull("storeId") && !positiveId(payload.path("storeId"))
                     || !payload.path("targetType").asText().matches("[A-Za-z][A-Za-z0-9_:-]{0,99}")
-                    || !Set.of("ADMIN", "STORE_MANAGER", "STAFF", "CUSTOMER").contains(payload.path("actorRole").asText())
+                    || !Set.of("ADMIN", "STORE_MANAGER", "STAFF", "CUSTOMER", "SHIPPER", "SYSTEM", "INTERNAL_SERVICE")
+                            .contains(payload.path("actorRole").asText())
                     || !payload.path("action").asText().matches("[A-Z_]{1,100}")) 
                 throw new IllegalArgumentException("Invalid audit event structure");
             

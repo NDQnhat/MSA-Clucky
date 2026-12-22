@@ -496,8 +496,19 @@ public class ReportService {
         return exportService.exportItemsToPdf(report);
     }
 
+    private static final long PUBLIC_CACHE_TTL_MS = 60_000L;
+    private static final int PUBLIC_CACHE_MAX_ENTRIES = 100;
+    private record CacheEntry<T>(T value, long expiresAtMs) {}
+    private final java.util.concurrent.ConcurrentHashMap<String, CacheEntry<PublicItemHighlightsResponse>> highlightsCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, CacheEntry<List<PublicBestSellerItemResponse>>> bestSellersCache = new java.util.concurrent.ConcurrentHashMap<>();
+
     @Transactional(readOnly = true)
     public PublicItemHighlightsResponse getPublicHighlights() {
+        long now = System.currentTimeMillis();
+        CacheEntry<PublicItemHighlightsResponse> cached = highlightsCache.get("all");
+        if (cached != null && cached.expiresAtMs() > now) {
+            return cached.value();
+        }
         LocalDate from = LocalDate.now(ReportProjectionService.VIETNAM_ZONE).minusDays(29);
         List<Long> topProducts = new java.util.ArrayList<>();
         List<Long> topCombos = new java.util.ArrayList<>();
@@ -520,7 +531,9 @@ public class ReportService {
                 ratings.put(r.getProductId(), new PublicItemHighlightsResponse.ProductRatingSummary(avg, count));
             }
         }
-        return new PublicItemHighlightsResponse(topProducts, topCombos, ratings);
+        PublicItemHighlightsResponse result = new PublicItemHighlightsResponse(topProducts, topCombos, ratings);
+        highlightsCache.put("all", new CacheEntry<>(result, now + PUBLIC_CACHE_TTL_MS));
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -537,11 +550,18 @@ public class ReportService {
         int clampedDays = Math.min(Math.max(1, days), 90);
         int clampedLimit = Math.min(Math.max(1, limit), 20);
         String normalizedType = normalizeItemTypeFilter(itemType);
+        String cacheKey = (storeId == null ? "all" : storeId) + ":" + clampedDays + ":" + clampedLimit + ":"
+                + (normalizedType == null ? "all" : normalizedType) + ":" + (lang == null ? "vi" : lang);
+        long now = System.currentTimeMillis();
+        CacheEntry<List<PublicBestSellerItemResponse>> cached = bestSellersCache.get(cacheKey);
+        if (cached != null && cached.expiresAtMs() > now) {
+            return cached.value();
+        }
         LocalDate from = LocalDate.now(ReportProjectionService.VIETNAM_ZONE).minusDays(clampedDays - 1L);
         if (itemStatsRepository == null) {
             return List.of();
         }
-        return itemStatsRepository.findPublicBestSellers(storeId, from, normalizedType, clampedLimit)
+        List<PublicBestSellerItemResponse> result = itemStatsRepository.findPublicBestSellers(storeId, from, normalizedType, clampedLimit)
                 .stream()
                 .filter(row -> row.getItemRefId() != null)
                 .map(row -> {
@@ -556,6 +576,14 @@ public class ReportService {
                     );
                 })
                 .toList();
+        if (bestSellersCache.size() >= PUBLIC_CACHE_MAX_ENTRIES) {
+            bestSellersCache.entrySet().removeIf(e -> e.getValue().expiresAtMs() <= now);
+            if (bestSellersCache.size() >= PUBLIC_CACHE_MAX_ENTRIES) {
+                bestSellersCache.clear();
+            }
+        }
+        bestSellersCache.put(cacheKey, new CacheEntry<>(result, now + PUBLIC_CACHE_TTL_MS));
+        return result;
     }
 
     private void validateRange(LocalDate effectiveFrom, LocalDate effectiveTo) {

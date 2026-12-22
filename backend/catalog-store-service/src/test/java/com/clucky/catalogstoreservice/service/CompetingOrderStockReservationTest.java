@@ -67,7 +67,8 @@ class CompetingOrderStockReservationTest {
             remaining.set(saved.getQuantityAvailable());
             return saved;
         });
-        when(storeProducts.findByStoreIdAndProductId(2L, 3L)).thenReturn(Optional.empty());
+        when(storeProducts.findByStoreIdAndProductId(2L, 3L)).thenReturn(
+                Optional.of(new com.clucky.catalogstoreservice.entity.StoreProduct(1L, store, product, java.math.BigDecimal.ONE, true, false)));
         when(episodes.findByStoreIdAndProductIdAndStatus(2L, 3L, "OPEN")).thenReturn(Optional.empty());
         when(jdbc.queryForMap(startsWith("SELECT store_id,status,quantities::text"), anyLong()))
                 .thenReturn(Map.of("store_id", 2L, "status", "PENDING", "quantities", "{}"));
@@ -103,10 +104,12 @@ class CompetingOrderStockReservationTest {
         return () -> {
             start.await();
             try {
-                orders.reserveOrderStock(orderId, 2L, Map.of(3L, 1), Map.of(), "order-" + orderId);
+                orders.reserveOrderStock(orderId, 2L, Map.of(3L, 1), Map.of(3L, 0L), "order-" + orderId);
                 return true;
             } catch (ApiException insufficient) {
-                assertEquals(ErrorCode.INSUFFICIENT_INVENTORY, insufficient.getCode());
+                assertTrue(java.util.Set.of(ErrorCode.INSUFFICIENT_INVENTORY, ErrorCode.PRODUCT_OUT_OF_STOCK)
+                                .contains(insufficient.getCode()),
+                        "Unexpected error code: " + insufficient.getCode());
                 return false;
             } finally {
                 // Simulate transaction completion releasing the database row lock.

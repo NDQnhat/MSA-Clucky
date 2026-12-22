@@ -113,7 +113,12 @@ public class ValidationService {
         Set<Long> allProductIds = new LinkedHashSet<>();
 
         for (ValidationDto.ValidateItemRequest itemReq : request.getItems()) {
-            int qty = itemReq.getQuantity() != null && itemReq.getQuantity() > 0 ? itemReq.getQuantity() : 1;
+            if (itemReq == null || itemReq.getQuantity() == null || itemReq.getQuantity() <= 0) {
+                response.setValid(false);
+                response.setMessage(isEn ? "Item quantity must be greater than 0." : "Số lượng món phải lớn hơn 0.");
+                return response;
+            }
+            int qty = itemReq.getQuantity();
             if (itemReq.getProductId() != null) {
                 allProductIds.add(itemReq.getProductId());
                 totalDemandedQuantity.merge(itemReq.getProductId(), (long) qty, (current, added) -> current > Long.MAX_VALUE - added ? Long.MAX_VALUE : current + added);
@@ -161,7 +166,7 @@ public class ValidationService {
 
         for (ValidationDto.ValidateItemRequest itemReq : request.getItems()) {
             ValidationDto.ValidatedItem itemResult = new ValidationDto.ValidatedItem();
-            int qty = itemReq.getQuantity() != null && itemReq.getQuantity() > 0 ? itemReq.getQuantity() : 1;
+            int qty = itemReq.getQuantity();
             itemResult.setQuantity(qty);
 
             if (itemReq.getProductId() != null) {
@@ -227,14 +232,14 @@ public class ValidationService {
                     itemResult.setUnitPrice(unitPrice);
 
                     List<ProductOption> productOptions = optionsByProductId.getOrDefault(prod.getId(), List.of());
-                    Map<LocalizedText, List<ProductOption>> groupMap = productOptions.stream()
-                            .collect(Collectors.groupingBy(ProductOption::getGroupName, LinkedHashMap::new, Collectors.toList()));
+                    Map<String, List<ProductOption>> groupMap = productOptions.stream()
+                            .collect(Collectors.groupingBy(opt -> normalizedGroupKey(opt.getGroupName()), LinkedHashMap::new, Collectors.toList()));
                     Map<Long, ProductOption> validOptionMap = productOptions.stream()
                             .collect(Collectors.toMap(ProductOption::getId, o -> o));
 
                     BigDecimal optionExtras = BigDecimal.ZERO;
                     boolean optionsValid = true;
-                    Set<LocalizedText> chosenGroups = new HashSet<>();
+                    Set<String> chosenGroups = new HashSet<>();
                     List<Long> requestedOptionIds = itemReq.getOptionIds() != null ? itemReq.getOptionIds() : Collections.emptyList();
 
                     for (Long optId : requestedOptionIds) {
@@ -249,7 +254,7 @@ public class ValidationService {
                             optionsValid = false;
                             break;
                         }
-                        if (!chosenGroups.add(opt.getGroupName())) {
+                        if (!chosenGroups.add(normalizedGroupKey(opt.getGroupName()))) {
                             itemResult.setAvailable(false);
                             itemResult.setErrorCode("VALIDATION_ERROR");
                             itemResult.setReason(isEn
@@ -266,16 +271,17 @@ public class ValidationService {
                     }
 
                     if (optionsValid) {
-                        for (Map.Entry<LocalizedText, List<ProductOption>> entry : groupMap.entrySet()) {
-                            LocalizedText groupKey = entry.getKey();
+                        for (Map.Entry<String, List<ProductOption>> entry : groupMap.entrySet()) {
+                            String groupKey = entry.getKey();
                             boolean isRequired = entry.getValue().stream()
                                     .anyMatch(opt -> opt.getIsRequired() == null || Boolean.TRUE.equals(opt.getIsRequired()));
                             if (isRequired && !chosenGroups.contains(groupKey)) {
+                                LocalizedText groupName = entry.getValue().getFirst().getGroupName();
                                 itemResult.setAvailable(false);
                                 itemResult.setErrorCode("VALIDATION_ERROR");
                                 itemResult.setReason(isEn
-                                        ? "Missing required selection for group '" + LocalizedText.resolve(groupKey, lang) + "'."
-                                        : "Thiếu tùy chọn bắt buộc cho nhóm '" + LocalizedText.resolve(groupKey, lang) + "'.");
+                                        ? "Missing required selection for group '" + LocalizedText.resolve(groupName, lang) + "'."
+                                        : "Thiếu tùy chọn bắt buộc cho nhóm '" + LocalizedText.resolve(groupName, lang) + "'.");
                                 allValid = false;
                                 optionsValid = false;
                                 break;
@@ -528,8 +534,8 @@ public class ValidationService {
             List<ProductOption> productOptions = optionsByProductId.getOrDefault(product.getId(), List.of());
             Map<Long, ProductOption> optionsById = productOptions.stream()
                     .collect(Collectors.toMap(ProductOption::getId, option -> option));
-            Map<LocalizedText, List<ProductOption>> optionsByGroup = productOptions.stream()
-                    .collect(Collectors.groupingBy(ProductOption::getGroupName, LinkedHashMap::new, Collectors.toList()));
+            Map<String, List<ProductOption>> optionsByGroup = productOptions.stream()
+                    .collect(Collectors.groupingBy(opt -> normalizedGroupKey(opt.getGroupName()), LinkedHashMap::new, Collectors.toList()));
 
             ProductOption fixedOption = null;
             if (comboItem.getOptionId() != null) {
@@ -550,8 +556,8 @@ public class ValidationService {
             List<Long> requestedOptionIds = selection != null && selection.optionIds() != null
                     ? selection.optionIds() : List.of();
             Set<Long> seenOptionIds = new HashSet<>();
-            Set<LocalizedText> chosenGroups = new HashSet<>();
-            if (fixedOption != null) chosenGroups.add(fixedOption.getGroupName());
+            Set<String> chosenGroups = new HashSet<>();
+            if (fixedOption != null) chosenGroups.add(normalizedGroupKey(fixedOption.getGroupName()));
             boolean hasDynamicOptionSelection = false;
             BigDecimal optionExtras = BigDecimal.ZERO;
 
@@ -566,7 +572,8 @@ public class ValidationService {
                             isEn ? "Option (optionId=" + optionId + ") does not belong to '" + product.resolveName(lang) + "'."
                                     : "Tùy chọn (optionId=" + optionId + ") không thuộc món '" + product.resolveName(lang) + "'.", BigDecimal.ZERO);
                 }
-                if (fixedOption != null && Objects.equals(option.getGroupName(), fixedOption.getGroupName())) {
+                String optionGroupKey = normalizedGroupKey(option.getGroupName());
+                if (fixedOption != null && Objects.equals(optionGroupKey, normalizedGroupKey(fixedOption.getGroupName()))) {
                     if (Objects.equals(option.getId(), fixedOption.getId())) {
                         continue;
                     }
@@ -574,7 +581,7 @@ public class ValidationService {
                             isEn ? "Group '" + fixedOption.resolveGroupName(lang) + "' already has a fixed option in this combo."
                                     : "Nhóm '" + fixedOption.resolveGroupName(lang) + "' đã có lựa chọn cố định trong combo.", BigDecimal.ZERO);
                 }
-                if (!chosenGroups.add(option.getGroupName())) {
+                if (!chosenGroups.add(optionGroupKey)) {
                     return new ComboSelectionValidation(false,
                             isEn ? "Cannot select more than 1 option for group '" + option.resolveGroupName(lang) + "'."
                                     : "Không thể chọn nhiều hơn 1 tùy chọn cho nhóm '" + option.resolveGroupName(lang) + "'.", BigDecimal.ZERO);
@@ -590,13 +597,14 @@ public class ValidationService {
                         product.getName(), option.getGroupName(), option.getName()));
             }
 
-            for (Map.Entry<LocalizedText, List<ProductOption>> group : optionsByGroup.entrySet()) {
+            for (Map.Entry<String, List<ProductOption>> group : optionsByGroup.entrySet()) {
                 boolean required = group.getValue().stream()
                         .anyMatch(option -> option.getIsRequired() == null || Boolean.TRUE.equals(option.getIsRequired()));
                 if (required && !chosenGroups.contains(group.getKey())) {
+                    LocalizedText groupName = group.getValue().getFirst().getGroupName();
                     return new ComboSelectionValidation(false,
-                            isEn ? "Missing required option for '" + product.resolveName(lang) + "', group '" + LocalizedText.resolve(group.getKey(), lang) + "'."
-                                    : "Thiếu tùy chọn bắt buộc cho món '" + product.resolveName(lang) + "', nhóm '" + LocalizedText.resolve(group.getKey(), lang) + "'.",
+                            isEn ? "Missing required option for '" + product.resolveName(lang) + "', group '" + LocalizedText.resolve(groupName, lang) + "'."
+                                    : "Thiếu tùy chọn bắt buộc cho món '" + product.resolveName(lang) + "', nhóm '" + LocalizedText.resolve(groupName, lang) + "'.",
                             BigDecimal.ZERO);
                 }
             }
@@ -632,5 +640,13 @@ public class ValidationService {
         }
 
         return new ComboSelectionValidation(true, null, totalExtraPrice);
+    }
+
+    private static String normalizedGroupKey(LocalizedText groupName) {
+        if (groupName == null) {
+            return "|";
+        }
+        return LocalizedText.normalizeForSearch(groupName.vi()) + "|"
+                + LocalizedText.normalizeForSearch(groupName.en());
     }
 }

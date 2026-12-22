@@ -7,6 +7,8 @@
   "liveTextHint": "The text code earns points only; it cannot redeem them.",
   "liveQrHint": "The QR and text codes refresh when they expire while this page stays open.",
   "liveCopy": "Copy code",
+  "liveCopied": "Copied",
+  "liveCopyFailed": "Could not copy automatically. Please copy the code manually.",
   "liveExpiry": "New code in {seconds} seconds",
   "liveOpening": "Creating your account code…",
   "liveHidden": "The code was revoked when this page was hidden. Return to get a new code.",

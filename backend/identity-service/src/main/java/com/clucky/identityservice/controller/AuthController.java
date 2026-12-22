@@ -41,7 +41,19 @@ public class AuthController {
             oneOf = {AuthResponse.class, GoogleAuthDto.Pending.class})))
     public Object google(@Valid @RequestBody GoogleAuthDto.SignIn request,
             @RequestHeader(value = "X-Clucky-Client", defaultValue = "customer") String client,
+            @RequestHeader(value = "User-Agent", required = false) String userAgent,
+            @RequestHeader(value = "X-Clucky-Client-IP", required = false) String clientIp,
             HttpServletResponse response) {
+        GoogleAuthService.LoginResult result = googleAuthService.login(request.idToken(), userAgent, clientIp);
+        if (result.session() == null) {
+            return new GoogleAuthDto.Pending("REQUIRES_PASSWORD", result.pendingToken());
+        }
+        setSessionCookies(response, result.session(), client);
+        return toAuthResponse(result.session());
+    }
+
+    /** Compatibility entrypoint for existing direct controller tests. */
+    public Object google(GoogleAuthDto.SignIn request, String client, HttpServletResponse response) {
         GoogleAuthService.LoginResult result = googleAuthService.login(request.idToken());
         if (result.session() == null) {
             return new GoogleAuthDto.Pending("REQUIRES_PASSWORD", result.pendingToken());
@@ -53,7 +65,17 @@ public class AuthController {
     @PostMapping("/google/complete")
     public AuthResponse completeGoogle(@Valid @RequestBody GoogleAuthDto.Complete request,
             @RequestHeader(value = "X-Clucky-Client", defaultValue = "customer") String client,
+            @RequestHeader(value = "User-Agent", required = false) String userAgent,
+            @RequestHeader(value = "X-Clucky-Client-IP", required = false) String clientIp,
             HttpServletResponse response) {
+        AuthService.AuthResult result = googleAuthService.complete(
+                request.pendingToken(), request.password(), request.consent(), userAgent, clientIp);
+        setSessionCookies(response, result, client);
+        return toAuthResponse(result);
+    }
+
+    /** Compatibility entrypoint for existing direct controller tests. */
+    public AuthResponse completeGoogle(GoogleAuthDto.Complete request, String client, HttpServletResponse response) {
         AuthService.AuthResult result = googleAuthService.complete(request.pendingToken(), request.password(), request.consent());
         setSessionCookies(response, result, client);
         return toAuthResponse(result);
@@ -74,7 +96,16 @@ public class AuthController {
     @PostMapping("/verify-otp")
     public AuthResponse verifyOtp(@Valid @RequestBody VerifyOtpRequest request,
             @RequestHeader(value = "X-Clucky-Client", defaultValue = "customer") String client,
+            @RequestHeader(value = "User-Agent", required = false) String userAgent,
+            @RequestHeader(value = "X-Clucky-Client-IP", required = false) String clientIp,
             HttpServletResponse response) {
+        AuthService.AuthResult result = authService.verifyOtp(request, userAgent, clientIp);
+        setSessionCookies(response, result, client);
+        return toAuthResponse(result);
+    }
+
+    /** Compatibility entrypoint for existing direct controller tests. */
+    public AuthResponse verifyOtp(VerifyOtpRequest request, String client, HttpServletResponse response) {
         AuthService.AuthResult result = authService.verifyOtp(request);
         setSessionCookies(response, result, client);
         return toAuthResponse(result);

@@ -1,6 +1,8 @@
 package com.clucky.notificationservice.service;
 
 import com.clucky.notificationservice.config.JwtSettings;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -16,15 +18,34 @@ import java.util.HexFormat;
 public class EmailPayloadCodec {
     private final byte[] encryptionKey;
     private final byte[] fingerprintKey;
+    private final byte[] previousEncryptionKey;
     private final SecureRandom random = new SecureRandom();
 
     public EmailPayloadCodec(JwtSettings settings) {
-        if (settings.secret() == null || settings.secret().length() < 32) {
-            throw new IllegalArgumentException("Email snapshots require the configured backend secret");
+        this(settings, "", "");
+    }
+
+    @Autowired
+    public EmailPayloadCodec(
+            JwtSettings settings,
+            @Value("${clucky.security.email-enc-key:}") String emailEncKey,
+            @Value("${clucky.security.email-enc-key-previous:}") String previousEmailEncKey) {
+        String activeSecret = emailEncKey != null && !emailEncKey.isBlank() ? emailEncKey : settings.secret();
+        byte[] activeBytes = activeSecret == null ? new byte[0] : activeSecret.getBytes(StandardCharsets.UTF_8);
+        if (activeBytes.length < 32) {
+            throw new IllegalArgumentException("Email snapshots require a configured secret of at least 32 UTF-8 bytes");
         }
-        // ponytail: bounded-lived snapshots use domain-separated JWT key derivation; add a key ring before rotating keys with pending mail.
-        encryptionKey = hmac(settings.secret().getBytes(StandardCharsets.UTF_8), "clucky/email/encryption/v1");
-        fingerprintKey = hmac(settings.secret().getBytes(StandardCharsets.UTF_8), "clucky/email/fingerprint/v1");
+        encryptionKey = hmac(activeBytes, "clucky/email/encryption/v1");
+        fingerprintKey = hmac(activeBytes, "clucky/email/fingerprint/v1");
+        if (previousEmailEncKey != null && !previousEmailEncKey.isBlank()) {
+            byte[] previousBytes = previousEmailEncKey.getBytes(StandardCharsets.UTF_8);
+            if (previousBytes.length < 32) {
+                throw new IllegalArgumentException("Previous email encryption key must be at least 32 UTF-8 bytes");
+            }
+            previousEncryptionKey = hmac(previousBytes, "clucky/email/encryption/v1");
+        } else {
+            previousEncryptionKey = null;
+        }
     }
 
     public String fingerprint(String command) {
@@ -54,13 +75,24 @@ public class EmailPayloadCodec {
             bytes.get(nonce);
             byte[] encrypted = new byte[bytes.remaining()];
             bytes.get(encrypted);
-            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(encryptionKey, "AES"), new GCMParameterSpec(128, nonce));
-            cipher.updateAAD(messageId.getBytes(StandardCharsets.UTF_8));
-            return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+            try {
+                return decryptWithKey(encryptionKey, messageId, nonce, encrypted);
+            } catch (Exception primaryFailure) {
+                if (previousEncryptionKey == null) {
+                    throw primaryFailure;
+                }
+                return decryptWithKey(previousEncryptionKey, messageId, nonce, encrypted);
+            }
         } catch (Exception failure) {
             throw new IllegalStateException("Email snapshot unavailable");
         }
+    }
+
+    private String decryptWithKey(byte[] key, String messageId, byte[] nonce, byte[] encrypted) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
+        cipher.updateAAD(messageId.getBytes(StandardCharsets.UTF_8));
+        return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
     }
 
     private byte[] hmac(byte[] key, String value) {

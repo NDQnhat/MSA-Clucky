@@ -85,7 +85,7 @@ class BrowserSessionConfigTest {
     }
 
     @Test
-    void overwritesBrowserSuppliedClientIpWithConnectedPeerAddress() {
+    void ignoresSpoofedRealIpFromUntrustedPeerAndOverwritesClientIp() {
         BrowserSessionConfig config = new BrowserSessionConfig(
                 List.of("http://localhost:3000"), List.of("http://localhost:3001"));
         var exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/api/auth/login")
@@ -101,6 +101,49 @@ class BrowserSessionConfigTest {
             return Mono.empty();
         }).block();
 
+        assertEquals("203.0.113.8", forwarded.get().getRequest().getHeaders().getFirst("X-Clucky-Client-IP"));
+    }
+
+    @Test
+    void honorsRealIpOnlyFromConfiguredTrustedProxyCidr() {
+        BrowserSessionConfig config = new BrowserSessionConfig(
+                List.of("http://localhost:3000"), List.of("http://localhost:3001"),
+                List.of("127.0.0.1/32", "172.18.0.0/16"));
+        var trusted = MockServerWebExchange.from(MockServerHttpRequest.post("/api/auth/login")
+                .remoteAddress(new InetSocketAddress("172.18.0.5", 12345))
+                .header("Origin", "http://localhost:3001")
+                .header("X-Clucky-Client", "admin")
+                .header("X-Real-IP", "192.0.2.11")
+                .header("X-Clucky-Client-IP", "198.51.100.4"));
+        AtomicReference<ServerWebExchange> forwarded = new AtomicReference<>();
+
+        config.browserSessionFilter(new ObjectMapper()).filter(trusted, next -> {
+            forwarded.set(next);
+            return Mono.empty();
+        }).block();
+
         assertEquals("192.0.2.11", forwarded.get().getRequest().getHeaders().getFirst("X-Clucky-Client-IP"));
+    }
+
+    @Test
+    void skipsStaleCustomerCookieBearerOnGuestAssistantEndpoints() {
+        BrowserSessionConfig config = new BrowserSessionConfig(
+                List.of("http://localhost:3000"), List.of("http://localhost:3001"));
+        var history = MockServerWebExchange.from(MockServerHttpRequest.get("/api/assistant/history")
+                .cookie(new HttpCookie("clucky_customer_access", "stale-token"))
+                .header("X-Clucky-Client", "customer"));
+        var chat = MockServerWebExchange.from(MockServerHttpRequest.post("/api/assistant/chat")
+                .cookie(new HttpCookie("clucky_customer_access", "stale-token"))
+                .header("Origin", "http://localhost:3000")
+                .header("X-Clucky-Client", "customer"));
+        for (var exchange : List.of(history, chat)) {
+            AtomicReference<ServerWebExchange> forwarded = new AtomicReference<>();
+            config.browserSessionFilter(new ObjectMapper()).filter(exchange, next -> {
+                forwarded.set(next);
+                return Mono.empty();
+            }).block();
+            assertNull(forwarded.get().getRequest().getHeaders().getFirst("Authorization"),
+                    exchange.getRequest().getPath().value());
+        }
     }
 }

@@ -1,13 +1,18 @@
 import uuid
 from typing import Optional
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 
 from app.config import get_settings
 from app.db.postgres import db_health
-from app.llm.orchestrator import clear_history, handle_chat, load_history
+from app.llm.orchestrator import (
+    clear_history,
+    handle_chat,
+    load_history,
+    validate_session_identifier,
+)
 from app.rag.indexer import run_reindex
 from app.schemas import ChatRequest, ChatResponse, HistoryResponse, Locale, ReindexResponse
-from app.security.auth import Actor, require_admin_actor, resolve_optional_actor
+from app.security.auth import Actor, redis_health, require_admin_actor, resolve_optional_actor
 from app.security.rate_limit import enforce_rate_limit
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
@@ -29,25 +34,45 @@ def _resolve_rate_limit_key(request: Request, x_clucky_client_ip: Optional[str])
     return "anonymous"
 
 
-def _resolve_client_key(request: Request, x_guest_session_id: Optional[str], x_clucky_client_ip: Optional[str]) -> str:
-    if x_guest_session_id and x_guest_session_id.strip():
-        return x_guest_session_id.strip()[:64]
+def _validate_session_param(value: str, field_name: str) -> str:
+    try:
+        return validate_session_identifier(value, field_name)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid {field_name}",
+        ) from exc
+
+
+def _resolve_client_key(
+    request: Request,
+    x_guest_session_id: Optional[str],
+    x_clucky_client_ip: Optional[str],
+) -> str:
+    if x_guest_session_id is not None:
+        raw_guest = x_guest_session_id.strip()
+        if raw_guest:
+            return _validate_session_param(raw_guest, "X-Guest-Session-Id")
     return _resolve_rate_limit_key(request, x_clucky_client_ip)
 
 
 @router.get("/health")
-async def health() -> dict:
+async def health(response: Response) -> dict:
     settings = get_settings()
     try:
-        db = await db_health()
+        await db_health()
         db_ok = True
     except Exception:
-        db = {"error": "DATABASE_UNAVAILABLE"}
         db_ok = False
+    redis_ok = await redis_health()
+    all_ok = db_ok and redis_ok
+    if not all_ok:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return {
-        "status": "UP" if db_ok else "DEGRADED",
+        "status": "UP" if all_ok else "DEGRADED",
         "llmConfigured": settings.llm_configured,
-        **db,
+        "db": "UP" if db_ok else "DOWN",
+        "redis": "UP" if redis_ok else "DOWN",
     }
 
 
@@ -65,7 +90,10 @@ async def chat(
     client_key = _resolve_client_key(request, x_guest_session_id, x_clucky_client_ip)
 
     locale = _resolve_locale(body.locale, accept_language)
-    session_id = (body.sessionId or "").strip() or str(uuid.uuid4())
+    if body.sessionId is not None and body.sessionId.strip():
+        session_id = _validate_session_param(body.sessionId, "sessionId")
+    else:
+        session_id = str(uuid.uuid4())
     return await handle_chat(
         message=body.message,
         locale=locale,
@@ -84,9 +112,12 @@ async def get_history(
     x_guest_session_id: Optional[str] = Header(default=None),
     x_clucky_client_ip: Optional[str] = Header(default=None),
 ) -> HistoryResponse:
+    rate_limit_key = _resolve_rate_limit_key(request, x_clucky_client_ip)
+    await enforce_rate_limit(actor, rate_limit_key)
     client_key = _resolve_client_key(request, x_guest_session_id, x_clucky_client_ip)
-    messages = await load_history(actor, client_key, sessionId.strip())
-    return HistoryResponse(sessionId=sessionId.strip(), messages=messages)
+    safe_session_id = _validate_session_param(sessionId, "sessionId")
+    messages = await load_history(actor, client_key, safe_session_id)
+    return HistoryResponse(sessionId=safe_session_id, messages=messages)
 
 
 @router.delete("/history")
@@ -97,8 +128,11 @@ async def delete_history(
     x_guest_session_id: Optional[str] = Header(default=None),
     x_clucky_client_ip: Optional[str] = Header(default=None),
 ) -> dict:
+    rate_limit_key = _resolve_rate_limit_key(request, x_clucky_client_ip)
+    await enforce_rate_limit(actor, rate_limit_key)
     client_key = _resolve_client_key(request, x_guest_session_id, x_clucky_client_ip)
-    await clear_history(actor, client_key, sessionId.strip())
+    safe_session_id = _validate_session_param(sessionId, "sessionId")
+    await clear_history(actor, client_key, safe_session_id)
     return {"cleared": True}
 
 

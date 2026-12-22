@@ -2,6 +2,8 @@ package com.clucky.auditservice.service;
 
 import com.clucky.auditservice.dto.AuditLogQuery;
 import com.clucky.auditservice.entity.AuditLog;
+import com.clucky.auditservice.mapper.AuditMapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -14,8 +16,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class AuditWorkbookTest {
+    private final AuditMapper auditMapper = new AuditMapper();
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
     @Test
-    void exportsStyledVietnameseWorkbookWithoutLosingIdsOrTreatingTextAsFormulas() throws Exception {
+    void exportsStyledVietnameseWorkbookWithSanitizedDetailsAndNeutralizedFormulas() throws Exception {
         Instant occurredAt = Instant.parse("2026-11-11T18:30:45Z");
         AuditLog entry = mock(AuditLog.class);
         when(entry.getOccurredAt()).thenReturn(occurredAt);
@@ -27,10 +32,13 @@ class AuditWorkbookTest {
         when(entry.getTargetType()).thenReturn("VOUCHER");
         when(entry.getTargetId()).thenReturn(Long.MAX_VALUE);
         when(entry.getEventId()).thenReturn("=1+1");
+        when(entry.getCorrelationId()).thenReturn("@SUM(A1)");
+        when(entry.getDetail()).thenReturn(objectMapper.readTree(
+                "{\"status\":\"APPROVED\",\"secret\":\"do-not-export\",\"reason\":\"=cmd|' /C calc'!A0\"}"));
         AuditLogQuery query = new AuditLogQuery(null, "ADMIN", null, null, null, null, null,
                 occurredAt, null, null, null);
 
-        byte[] file = AuditWorkbook.write(List.of(entry, entry), query, occurredAt);
+        byte[] file = AuditWorkbook.write(List.of(entry, entry), query, occurredAt, auditMapper);
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(file))) {
             var sheet = workbook.getSheetAt(0);
             assertEquals("Nhật ký quản trị", sheet.getSheetName());
@@ -47,31 +55,34 @@ class AuditWorkbookTest {
             assertEquals("Quản trị hệ thống", row.getCell(6).getStringCellValue());
             assertEquals("—", row.getCell(7).getStringCellValue());
             assertEquals("Khuyến mãi & thành viên", row.getCell(8).getStringCellValue());
-            assertEquals(CellType.STRING, row.getCell(9).getCellType());
-            assertEquals("=1+1", row.getCell(9).getStringCellValue());
-            assertEquals(11, row.getLastCellNum());
+            String detailCell = row.getCell(9).getStringCellValue();
+            assertTrue(detailCell.contains("\"status\":\"APPROVED\""));
+            assertFalse(detailCell.contains("do-not-export"));
+            assertEquals(CellType.STRING, row.getCell(10).getCellType());
+            assertEquals("'=1+1", row.getCell(10).getStringCellValue());
+            assertEquals("'@SUM(A1)", row.getCell(11).getStringCellValue());
+            assertEquals(12, row.getLastCellNum());
             assertNotEquals(row.getCell(0).getCellStyle().getIndex(), sheet.getRow(7).getCell(0).getCellStyle().getIndex());
             assertFalse(sheet.isDisplayGridlines());
             assertTrue(sheet.getPaneInformation().isFreezePane());
             assertEquals(2, sheet.getPaneInformation().getVerticalSplitPosition());
             assertEquals(6, sheet.getPaneInformation().getHorizontalSplitPosition());
-            assertEquals("A6:K8", sheet.getCTWorksheet().getAutoFilter().getRef());
-            assertTrue(sheet.isColumnHidden(9));
+            assertEquals("A6:L8", sheet.getCTWorksheet().getAutoFilter().getRef());
             assertTrue(sheet.isColumnHidden(10));
+            assertTrue(sheet.isColumnHidden(11));
         }
-        verify(entry, never()).getDetail();
     }
 
     @Test
     void exportsHeadersAndMetadataForEmptyResults() throws Exception {
         AuditLogQuery query = new AuditLogQuery(null, null, null, null, null, null, null, null, null, null, null);
-        byte[] file = AuditWorkbook.write(List.of(), query, Instant.EPOCH);
+        byte[] file = AuditWorkbook.write(List.of(), query, Instant.EPOCH, auditMapper);
         try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(file))) {
             var sheet = workbook.getSheetAt(0);
             assertEquals(5, sheet.getLastRowNum());
             assertTrue(sheet.getRow(2).getCell(0).getStringCellValue().contains("Số bản ghi: 0"));
             assertEquals("Bộ lọc: Tất cả nhật ký", sheet.getRow(3).getCell(0).getStringCellValue());
-            assertEquals("A6:K6", sheet.getCTWorksheet().getAutoFilter().getRef());
+            assertEquals("A6:L6", sheet.getCTWorksheet().getAutoFilter().getRef());
         }
     }
 }

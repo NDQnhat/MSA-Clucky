@@ -13,9 +13,12 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.discovery.DiscoveryClient;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
@@ -25,7 +28,9 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -61,27 +66,38 @@ public class PaymentFlow {
     }
     private record Payment(long id, long orderId, String orderCode, Long customerId, long storeId, BigDecimal amount,
             BigDecimal received, String status, Instant expiresAt, String reference, Bank bank, boolean proposed,
-            String closedReason, boolean posOrder, BigDecimal counterCashAmount) {}
+            String closedReason, boolean posOrder, BigDecimal counterCashAmount, boolean livePayment) {}
+    private record CounterPrep(Summary existing, Bank bank) {}
     private static final RowMapper<Payment> PAYMENT = (row, index) -> new Payment(row.getLong("id"), row.getLong("order_id"),
             row.getString("order_code"), row.getObject("customer_id", Long.class), row.getLong("store_id"), row.getBigDecimal("amount"),
             row.getBigDecimal("received_amount"), row.getString("status"), row.getTimestamp("expires_at").toInstant(),
             row.getString("transfer_content"), new Bank(row.getString("bank_name"), row.getString("bank_code"),
             row.getString("account_no"), row.getString("account_name")), row.getBoolean("receipt_proposed"),
-            row.getString("closed_reason"), row.getBoolean("pos_order"), row.getBigDecimal("counter_cash_amount"));
+            row.getString("closed_reason"), row.getBoolean("pos_order"), row.getBigDecimal("counter_cash_amount"),
+            row.getBoolean("live_payment"));
     private final JdbcTemplate jdbc;
     private final DiscoveryClient discovery;
     private final RestClient client;
     private final ObjectMapper mapper;
     private final EventMapper events;
     private final OrderCredential orderCredential;
+    private final TransactionTemplate transaction;
     private final boolean configured;
     @Value("${payment.sepay.counter-enabled:false}")
     private boolean counterEnabled;
 
     public PaymentFlow(JdbcTemplate jdbc, DiscoveryClient discovery, RestClient.Builder builder, ObjectMapper mapper,
             EventMapper events, OrderCredential orderCredential, @Value("${payment.sepay.api-key:}") String key) {
+        this(jdbc, discovery, builder, mapper, events, orderCredential, key, null);
+    }
+
+    @Autowired
+    public PaymentFlow(JdbcTemplate jdbc, DiscoveryClient discovery, RestClient.Builder builder, ObjectMapper mapper,
+            EventMapper events, OrderCredential orderCredential, @Value("${payment.sepay.api-key:}") String key,
+            PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc; this.discovery = discovery; this.mapper = mapper; this.events = events;
         this.orderCredential = orderCredential;
+        this.transaction = transactionManager == null ? null : new TransactionTemplate(transactionManager);
         String normalizedKey = key.toLowerCase(java.util.Locale.ROOT);
         this.configured = !key.isBlank() && !normalizedKey.contains("replace-")
                 && !normalizedKey.contains("placeholder") && !normalizedKey.contains("change-me");
@@ -90,11 +106,13 @@ public class PaymentFlow {
         this.client = builder.requestFactory(factory).build();
     }
 
-    @Transactional
+    private <T> T inTx(Supplier<T> action) {
+        return transaction == null ? action.get() : transaction.execute(status -> action.get());
+    }
+
     public Summary initialize(long orderId) {
         CurrentActor actor = CurrentActor.require();
         if (actor.role() != Role.CUSTOMER) throw new AccessDeniedException("Customer required");
-        lockOrder(orderId);
         List<Payment> current = jdbc.query("SELECT * FROM payment_service.payments WHERE order_id=? AND live_payment", PAYMENT, orderId);
         if (!current.isEmpty()) { authorize(current.getFirst()); return summarize(current.getFirst()); }
         if (!configured) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
@@ -112,12 +130,10 @@ public class PaymentFlow {
                 || !jdbc.queryForList("SELECT id FROM payment_service.payments WHERE order_id=?", Long.class, orderId).isEmpty()) {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
         }
-        jdbc.execute("SELECT pg_advisory_xact_lock(192616)");
-        var banks = jdbc.query("SELECT account.* FROM payment_service.store_bank_accounts assignment JOIN payment_service.bank_accounts_config account "
-                + "ON account.id=assignment.bank_account_id WHERE assignment.store_id=? AND account.is_active AND account.bank_code IS NOT NULL",
+        var precheckBanks = jdbc.query("SELECT account.* FROM payment_service.store_bank_accounts assignment JOIN payment_service.bank_accounts_config account "
+                + "ON account.id=assignment.bank_account_id WHERE assignment.store_id=? AND account.is_active AND account.bank_code IS NOT NULL ORDER BY account.id",
                 (row, index) -> new Bank(row.getString("bank_name"), row.getString("bank_code"), row.getString("account_no"), row.getString("account_name")), session.storeId());
-        if (banks.isEmpty()) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
-        Bank bank = banks.getFirst();
+        if (precheckBanks.isEmpty()) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
         Session opened = orderSession(orderId, true);
         if (opened == null || !session.orderId().equals(opened.orderId()) || !session.customerId().equals(opened.customerId())
                 || !session.storeId().equals(opened.storeId()) || !session.orderCode().equals(opened.orderCode())
@@ -126,16 +142,32 @@ public class PaymentFlow {
             throw new ApiException(ErrorCode.UPSTREAM_ERROR);
         }
         if (!opened.expiresAt().isAfter(Instant.now())) throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
-        for (int attempt = 0; attempt < 5; attempt++) {
-            List<Payment> inserted = jdbc.query("INSERT INTO payment_service.payments(order_id,order_code,method,amount,status,expires_at,"
-                    + "customer_id,store_id,transfer_content,bank_name,bank_code,account_no,account_name,live_payment) "
-                    + "VALUES (?,?,'BANK_TRANSFER',?,'PENDING',?,?,?,?,?,?,?,?,true) "
-                    + "ON CONFLICT (transfer_content) WHERE transfer_content IS NOT NULL DO NOTHING RETURNING *", PAYMENT,
-                    orderId, session.orderCode(), session.amount(), Timestamp.from(opened.expiresAt()), actor.userId(), session.storeId(),
-                    TransferReference.create(session.storeId()), bank.bankName(), bank.bankCode(), bank.accountNo(), bank.accountName());
-            if (!inserted.isEmpty()) return summarize(inserted.getFirst());
-        }
-        throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+        return inTx(() -> {
+            lockOrder(orderId);
+            List<Payment> existing = jdbc.query("SELECT * FROM payment_service.payments WHERE order_id=? AND live_payment", PAYMENT, orderId);
+            if (!existing.isEmpty()) { authorize(existing.getFirst()); return summarize(existing.getFirst()); }
+            if (!jdbc.queryForList("SELECT order_id FROM payment_service.order_snapshots WHERE order_id=? AND status='CANCELLED'", Long.class, orderId).isEmpty()
+                    || !jdbc.queryForList("SELECT id FROM payment_service.payments WHERE order_id=?", Long.class, orderId).isEmpty()) {
+                throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+            }
+            lockStore(session.storeId());
+            var banks = jdbc.query("SELECT account.* FROM payment_service.store_bank_accounts assignment JOIN payment_service.bank_accounts_config account "
+                    + "ON account.id=assignment.bank_account_id WHERE assignment.store_id=? AND account.is_active AND account.bank_code IS NOT NULL "
+                    + "ORDER BY account.id FOR SHARE OF account",
+                    (row, index) -> new Bank(row.getString("bank_name"), row.getString("bank_code"), row.getString("account_no"), row.getString("account_name")), session.storeId());
+            if (banks.isEmpty()) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            Bank bank = banks.getFirst();
+            for (int attempt = 0; attempt < 5; attempt++) {
+                List<Payment> inserted = jdbc.query("INSERT INTO payment_service.payments(order_id,order_code,method,amount,status,expires_at,"
+                        + "customer_id,store_id,transfer_content,bank_name,bank_code,account_no,account_name,live_payment) "
+                        + "VALUES (?,?,'BANK_TRANSFER',?,'PENDING',?,?,?,?,?,?,?,?,true) "
+                        + "ON CONFLICT (transfer_content) WHERE transfer_content IS NOT NULL DO NOTHING RETURNING *", PAYMENT,
+                        orderId, session.orderCode(), session.amount(), Timestamp.from(opened.expiresAt()), actor.userId(), session.storeId(),
+                        TransferReference.create(session.storeId()), bank.bankName(), bank.bankCode(), bank.accountNo(), bank.accountName());
+                if (!inserted.isEmpty()) return summarize(inserted.getFirst());
+            }
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+        });
     }
 
     /**
@@ -143,7 +175,6 @@ public class PaymentFlow {
      * cashAmount is the staff-attested cash leg; only a matched SePay receipt
      * for the remaining amount may trigger payment.received.
      */
-    @Transactional
     public Summary initializeCounter(long orderId, BigDecimal cashAmount, UUID requestKey) {
         CurrentActor actor = CurrentActor.require();
         if (!Set.of(Role.STAFF, Role.STORE_MANAGER, Role.ADMIN).contains(actor.role())) {
@@ -170,65 +201,9 @@ public class PaymentFlow {
             throw new AccessDeniedException("Store required");
         }
         BigDecimal bankAmount = order.amount().subtract(cashAmount);
-        lockOrder(orderId);
-        // Serialize the same key even when misused for two different orders.
-        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
-                Object.class, "payment-pos-request:" + requestKey);
-        var reusedKeys = jdbc.queryForList(
-                "SELECT order_id FROM payment_service.payments WHERE pos_request_key=?", Long.class, requestKey);
-        if (!reusedKeys.isEmpty() && reusedKeys.getFirst() != orderId) {
-            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Idempotency-Key đã được dùng cho đơn POS khác");
-        }
-        List<Payment> existing = jdbc.query(
-                "SELECT * FROM payment_service.payments WHERE order_id=? AND live_payment", PAYMENT, orderId);
-        if (!existing.isEmpty()) {
-            Payment previous = existing.getFirst();
-            authorize(previous);
-            boolean expiredUnfunded = previous.posOrder()
-                    && "PENDING".equals(previous.status())
-                    && previous.received().signum() == 0
-                    && previous.expiresAt() != null
-                    && !previous.expiresAt().isAfter(Instant.now());
-            if (expiredUnfunded) {
-                jdbc.update("UPDATE payment_service.payments SET live_payment=false,status='EXPIRED',closed_reason='EXPIRED',version=version+1 WHERE id=?",
-                        previous.id());
-            } else {
-                if (!previous.posOrder() || !previous.orderCode().equals(order.orderCode())
-                        || previous.storeId() != order.storeId() || previous.customerId() != null
-                        || previous.amount().compareTo(bankAmount) != 0
-                        || previous.counterCashAmount().compareTo(cashAmount) != 0) {
-                    throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Yêu cầu chuyển khoản khác với phiên đã tạo");
-                }
-                return summarize(previous);
-            }
-        }
-        if (!configured || !counterEnabled) {
-            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE, "SePay POS chưa được bật hoặc cấu hình");
-        }
-        if (!"PENDING".equals(order.paymentStatus())
-                || !Set.of("CONFIRMED", "PREPARING", "READY", "SHIPPING").contains(order.status())) {
-            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn POS không còn chờ thanh toán");
-        }
-        if (!jdbc.queryForList("SELECT order_id FROM payment_service.order_snapshots "
-                    + "WHERE order_id=? AND status='CANCELLED'", Long.class, orderId).isEmpty()
-                || !jdbc.queryForList("SELECT id FROM payment_service.payments WHERE order_id=? "
-                    + "AND (live_payment OR received_amount > 0 OR status IN ('PAID','COLLECTED','REFUNDED'))", Long.class, orderId).isEmpty()
-                || !jdbc.queryForList("SELECT id FROM payment_service.collections WHERE order_id=? "
-                    + "AND status IN ('PENDING','ACCEPTED')", java.util.UUID.class, orderId).isEmpty()
-                || !jdbc.queryForList("SELECT id FROM payment_service.counter_payment_receipts WHERE order_id=? "
-                    + "AND status<>'VOIDED'", Long.class, orderId).isEmpty()) {
-            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn đã có thao tác thu tiền hoặc phiên chuyển khoản");
-        }
-        jdbc.execute("SELECT pg_advisory_xact_lock(192616)");
-        var banks = jdbc.query("SELECT account.* FROM payment_service.store_bank_accounts assignment "
-                + "JOIN payment_service.bank_accounts_config account ON account.id=assignment.bank_account_id "
-                + "WHERE assignment.store_id=? AND account.is_active AND account.bank_code IS NOT NULL "
-                + "AND account.account_no IS NOT NULL AND account.account_name IS NOT NULL",
-                (row, index) -> new Bank(row.getString("bank_name"), row.getString("bank_code"),
-                    row.getString("account_no"), row.getString("account_name")), order.storeId());
-        if (banks.size() != 1 || banks.getFirst().bankCode().isBlank()
-                || banks.getFirst().accountNo().isBlank() || banks.getFirst().accountName().isBlank()) {
-            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Chi nhánh chưa có một tài khoản nhận SePay hợp lệ");
+        CounterPrep prep = inTx(() -> prepareCounterSession(orderId, order, cashAmount, bankAmount, requestKey));
+        if (prep.existing() != null) {
+            return prep.existing();
         }
         Session opened = counterOrderSession(orderId);
         if (opened == null || opened.orderId() == null || opened.orderId() != orderId
@@ -247,32 +222,131 @@ public class PaymentFlow {
                 || !opened.expiresAt().equals(latest.expiresAt())) {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn POS đã thay đổi trong khi tạo QR");
         }
-        Bank bank = banks.getFirst();
         // The Order DB claim serializes payment initiation with cashier method
         // changes, including when the two services use separate databases.
         claimCounterPayment(orderId, latest);
-        for (int attempt = 0; attempt < 5; attempt++) {
-            List<Payment> inserted = jdbc.query("INSERT INTO payment_service.payments("
-                    + "order_id,order_code,method,amount,status,expires_at,customer_id,store_id,transfer_content,"
-                    + "bank_name,bank_code,account_no,account_name,live_payment,pos_order,counter_cash_amount,pos_actor_id,pos_request_key) "
-                    + "VALUES (?,?,'BANK_TRANSFER',?,'PENDING',?,NULL,?,?,?,?,?,?,true,true,?,?,?) "
-                    + "ON CONFLICT (transfer_content) WHERE transfer_content IS NOT NULL DO NOTHING RETURNING *", PAYMENT,
-                    orderId, order.orderCode(), bankAmount, Timestamp.from(opened.expiresAt()), order.storeId(),
-                    TransferReference.create(order.storeId()), bank.bankName(), bank.bankCode(),
-                    bank.accountNo(), bank.accountName(), cashAmount, actor.userId(), requestKey);
-            if (!inserted.isEmpty()) return summarize(inserted.getFirst());
+        return inTx(() -> {
+            lockOrder(orderId);
+            lockPosRequest(requestKey);
+            var reusedKeys = jdbc.queryForList(
+                    "SELECT order_id FROM payment_service.payments WHERE pos_request_key=?", Long.class, requestKey);
+            if (reusedKeys.stream().anyMatch(id -> !Objects.equals(id, orderId))) {
+                throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Idempotency-Key đã được dùng cho đơn POS khác");
+            }
+            List<Payment> existing = jdbc.query(
+                    "SELECT * FROM payment_service.payments WHERE order_id=? AND live_payment", PAYMENT, orderId);
+            if (!existing.isEmpty()) {
+                Payment previous = existing.getFirst();
+                authorize(previous);
+                if (!matchesCounterSession(previous, order, bankAmount, cashAmount)) {
+                    throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Yêu cầu chuyển khoản khác với phiên đã tạo");
+                }
+                return summarize(previous);
+            }
+            assertCounterEligibleInDb(orderId);
+            lockStore(order.storeId());
+            Bank bank = requireSingleCounterBank(order.storeId());
+            for (int attempt = 0; attempt < 5; attempt++) {
+                List<Payment> inserted = jdbc.query("INSERT INTO payment_service.payments("
+                        + "order_id,order_code,method,amount,status,expires_at,customer_id,store_id,transfer_content,"
+                        + "bank_name,bank_code,account_no,account_name,live_payment,pos_order,counter_cash_amount,pos_actor_id,pos_request_key) "
+                        + "VALUES (?,?,'BANK_TRANSFER',?,'PENDING',?,NULL,?,?,?,?,?,?,true,true,?,?,?) "
+                        + "ON CONFLICT (transfer_content) WHERE transfer_content IS NOT NULL DO NOTHING RETURNING *", PAYMENT,
+                        orderId, order.orderCode(), bankAmount, Timestamp.from(opened.expiresAt()), order.storeId(),
+                        TransferReference.create(order.storeId()), bank.bankName(), bank.bankCode(),
+                        bank.accountNo(), bank.accountName(), cashAmount, actor.userId(), requestKey);
+                if (!inserted.isEmpty()) return summarize(inserted.getFirst());
+            }
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Không tạo được mã chuyển khoản duy nhất");
+        });
+    }
+
+    private CounterPrep prepareCounterSession(long orderId, Context order, BigDecimal cashAmount,
+            BigDecimal bankAmount, UUID requestKey) {
+        lockOrder(orderId);
+        // Serialize the same key even when misused for two different orders.
+        lockPosRequest(requestKey);
+        var reusedKeys = jdbc.queryForList(
+                "SELECT order_id FROM payment_service.payments WHERE pos_request_key=?", Long.class, requestKey);
+        if (reusedKeys.stream().anyMatch(id -> !Objects.equals(id, orderId))) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Idempotency-Key đã được dùng cho đơn POS khác");
         }
-        throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Không tạo được mã chuyển khoản duy nhất");
+        List<Payment> existing = jdbc.query(
+                "SELECT * FROM payment_service.payments WHERE order_id=? AND live_payment", PAYMENT, orderId);
+        if (!existing.isEmpty()) {
+            Payment previous = existing.getFirst();
+            authorize(previous);
+            boolean expiredUnfunded = previous.posOrder()
+                    && "PENDING".equals(previous.status())
+                    && previous.received().signum() == 0
+                    && previous.expiresAt() != null
+                    && !previous.expiresAt().isAfter(Instant.now());
+            if (expiredUnfunded) {
+                jdbc.update("UPDATE payment_service.payments SET live_payment=false,status='EXPIRED',closed_reason='EXPIRED',version=version+1 WHERE id=?",
+                        previous.id());
+            } else {
+                if (!matchesCounterSession(previous, order, bankAmount, cashAmount)) {
+                    throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Yêu cầu chuyển khoản khác với phiên đã tạo");
+                }
+                return new CounterPrep(summarize(previous), null);
+            }
+        }
+        if (!configured || !counterEnabled) {
+            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE, "SePay POS chưa được bật hoặc cấu hình");
+        }
+        if (!"PENDING".equals(order.paymentStatus())
+                || !Set.of("CONFIRMED", "PREPARING", "READY", "SHIPPING").contains(order.status())) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn POS không còn chờ thanh toán");
+        }
+        assertCounterEligibleInDb(orderId);
+        lockStore(order.storeId());
+        return new CounterPrep(null, requireSingleCounterBank(order.storeId()));
+    }
+
+    private boolean matchesCounterSession(Payment previous, Context order, BigDecimal bankAmount, BigDecimal cashAmount) {
+        return previous.posOrder()
+                && previous.orderCode().equals(order.orderCode())
+                && previous.storeId() == order.storeId()
+                && previous.customerId() == null
+                && previous.amount().compareTo(bankAmount) == 0
+                && previous.counterCashAmount().compareTo(cashAmount) == 0;
+    }
+
+    private void assertCounterEligibleInDb(long orderId) {
+        if (!jdbc.queryForList("SELECT order_id FROM payment_service.order_snapshots "
+                    + "WHERE order_id=? AND status='CANCELLED'", Long.class, orderId).isEmpty()
+                || !jdbc.queryForList("SELECT id FROM payment_service.payments WHERE order_id=? "
+                    + "AND (live_payment OR received_amount > 0 OR status IN ('PAID','COLLECTED','REFUNDED'))", Long.class, orderId).isEmpty()
+                || !jdbc.queryForList("SELECT id FROM payment_service.collections WHERE order_id=? "
+                    + "AND status IN ('PENDING','ACCEPTED')", java.util.UUID.class, orderId).isEmpty()
+                || !jdbc.queryForList("SELECT id FROM payment_service.counter_payment_receipts WHERE order_id=? "
+                    + "AND status<>'VOIDED'", Long.class, orderId).isEmpty()) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn đã có thao tác thu tiền hoặc phiên chuyển khoản");
+        }
+    }
+
+    private Bank requireSingleCounterBank(long storeId) {
+        var banks = jdbc.query("SELECT account.* FROM payment_service.store_bank_accounts assignment "
+                + "JOIN payment_service.bank_accounts_config account ON account.id=assignment.bank_account_id "
+                + "WHERE assignment.store_id=? AND account.is_active AND account.bank_code IS NOT NULL "
+                + "AND account.account_no IS NOT NULL AND account.account_name IS NOT NULL "
+                + "ORDER BY account.id FOR SHARE OF account",
+                (row, index) -> new Bank(row.getString("bank_name"), row.getString("bank_code"),
+                    row.getString("account_no"), row.getString("account_name")), storeId);
+        if (banks.size() != 1 || banks.getFirst().bankCode().isBlank()
+                || banks.getFirst().accountNo().isBlank() || banks.getFirst().accountName().isBlank()) {
+            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE, "Chi nhánh chưa có một tài khoản nhận SePay hợp lệ");
+        }
+        return banks.getFirst();
     }
 
     private Session counterOrderSession(long orderId) {
         var instances = discovery.getInstances("cart-order-service");
         if (instances.isEmpty()) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
-        var token = (JwtAuthenticationToken) SecurityContextHolder.getContext().getAuthentication();
         try {
             return client.post().uri(instances.getFirst().getUri().resolve(
                             "/api/orders/" + orderId + "/counter-payment-session"))
-                    .headers(headers -> headers.setBearerAuth(token.getToken().getTokenValue()))
+                    .headers(headers -> headers.setBearerAuth(orderCredential.token()))
                     .retrieve().body(Session.class);
         } catch (RestClientResponseException failure) {
             throw new ApiException(failure.getStatusCode().is4xxClientError()
@@ -515,6 +589,8 @@ public class PaymentFlow {
     }
 
     private void lockOrder(long orderId) { jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "payment-order:" + orderId); }
+    private void lockStore(long storeId) { jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "payment-store:" + storeId); }
+    private void lockPosRequest(UUID requestKey) { jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "payment-pos-request:" + requestKey); }
 
     public void enqueue(String topic, long orderId, com.fasterxml.jackson.databind.node.ObjectNode payload) {
         String eventId = UUID.randomUUID().toString();

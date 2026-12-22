@@ -113,11 +113,42 @@ class OrderPaymentServiceTest {
     void staleCollectionCannotChangeOrder() {
         var payload=mapper.createObjectNode().put("operationType","COLLECTION").put("collectionId",java.util.UUID.randomUUID().toString())
                 .put("orderId",10L).put("orderCode","ORD-10").put("customerId",1L).put("storeId",2L).put("amount",100000)
-                .put("cashAmount",0).put("declaredTransfer",80000).put("actorId",5L).put("actorRole","STAFF").put("orderVersion",Instant.EPOCH.toString());
+                .put("cashAmount",0).put("declaredTransfer",100000).put("actorId",5L).put("actorRole","STAFF").put("orderVersion",Instant.EPOCH.toString());
         service.decide(new DomainEvent("stale","trace","payment.received","payment-service",Instant.now(),payload));
         assertEquals("PENDING",order.getPaymentStatus());
         verify(history,never()).save(any());
         verify(events).publish(eq("order.payment-resolved"),eq(order),argThat(value->"STALE_VERSION".equals(value.path("decision").asText())));
+    }
+
+    @Test
+    void collectionAcceptsRoundedCashTotalAndKeepsSmallAmountsUnrounded() {
+        assertEquals(new BigDecimal("450"), OrderPaymentService.roundCashTotal(new BigDecimal("450")));
+        assertEquals(new BigDecimal("200000"), OrderPaymentService.roundCashTotal(new BigDecimal("199600")));
+        order.setTotalAmount(new BigDecimal("199600"));
+        order.setPaymentExpiresAt(Instant.now().plusSeconds(600));
+        var payload=mapper.createObjectNode().put("operationType","COLLECTION").put("collectionId",java.util.UUID.randomUUID().toString())
+                .put("orderId",10L).put("orderCode","ORD-10").put("customerId",1L).put("storeId",2L).put("amount",199600)
+                .put("cashAmount",200000).put("declaredTransfer",0).put("actorId",5L).put("actorRole","STAFF")
+                .put("orderVersion",order.getUpdatedAt().toString());
+        service.decide(new DomainEvent("rounded-cash","trace","payment.received","payment-service",Instant.now(),payload));
+        assertEquals("COLLECTED",order.getPaymentStatus());
+        assertEquals("CASH",order.getCollectionMethod());
+    }
+
+    @Test
+    void supersededCounterTransferExpiresCleanlyWithoutThrowing() {
+        order.setCustomerId(null);
+        order.setOrderSource("COUNTER");
+        order.setStatus("CONFIRMED");
+        order.setPaymentMethod("BANK_TRANSFER");
+        Instant earlier = Instant.now().plusSeconds(60);
+        order.setPaymentExpiresAt(earlier.plusSeconds(600));
+        var payload = mapper.createObjectNode().put("paymentId", 9L).put("orderId", 10L).put("orderCode", "ORD-10")
+                .put("orderSource", "COUNTER").put("storeId", 2L).put("amount", 100000).put("cashAmount", 0)
+                .put("totalAmount", 100000).put("receivedAmount", 100000).put("expiresAt", earlier.toString());
+        service.decide(new DomainEvent("old-qr", "trace", "payment.received", "payment-service", Instant.now(), payload));
+        assertEquals("PENDING", order.getPaymentStatus());
+        verify(events).publish(eq("order.payment-resolved"), eq(order), argThat(v -> "EXPIRED".equals(v.path("decision").asText())));
     }
 
     @Test

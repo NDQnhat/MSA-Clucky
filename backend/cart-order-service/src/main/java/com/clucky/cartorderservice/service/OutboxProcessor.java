@@ -19,12 +19,22 @@ import org.springframework.transaction.event.TransactionalEventListener;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 @Component
 public class OutboxProcessor {
     private static final Logger LOG = LoggerFactory.getLogger(OutboxProcessor.class);
     private static final int MAX_RETRIES = 10;
+    private static final long BASE_BACKOFF_SECONDS = 5L;
+    private static final long MAX_BACKOFF_SECONDS = 300L;
+    private static final Set<String> CRITICAL_TOPICS = Set.of(
+            "order.created",
+            "order.status-changed",
+            "order.completed",
+            "order.cancelled",
+            "order.payment-resolved"
+    );
 
     private final OutboxEventRepository outboxEventRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
@@ -55,18 +65,18 @@ public class OutboxProcessor {
     }
 
     /**
-     * Scheduled fallback worker: queries pending outbox events every 5 seconds to guarantee At-Least-Once Delivery.
+     * Scheduled fallback worker: queries due pending outbox events every 5 seconds to guarantee At-Least-Once Delivery.
      */
     @Scheduled(fixedDelay = 5000)
     public void pollPendingOutboxEvents() {
-        List<OutboxEvent> pendingEvents = outboxEventRepository.findTop50ByStatusOrderByCreatedAtAsc("PENDING");
-        if (pendingEvents.isEmpty()) {
+        List<Long> pendingIds = outboxEventRepository.findDuePendingIds();
+        if (pendingIds.isEmpty()) {
             return;
         }
 
-        LOG.info("event=outbox_polling_pending count={}", pendingEvents.size());
-        for (OutboxEvent event : pendingEvents) {
-            processSingleEvent(event.getId());
+        LOG.info("event=outbox_polling_pending count={}", pendingIds.size());
+        for (Long outboxId : pendingIds) {
+            processSingleEvent(outboxId);
         }
     }
 
@@ -75,7 +85,7 @@ public class OutboxProcessor {
     }
 
     private void dispatch(Long outboxId) {
-        Optional<OutboxEvent> opt = outboxEventRepository.findById(outboxId);
+        Optional<OutboxEvent> opt = outboxEventRepository.findByIdForUpdateSkipLocked(outboxId);
         if (opt.isEmpty()) {
             return;
         }
@@ -102,16 +112,27 @@ public class OutboxProcessor {
                     sendResult.getRecordMetadata().partition(),
                     sendResult.getRecordMetadata().offset());
         } catch (Exception ex) {
+            if (ex instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             int newRetry = outbox.getRetryCount() + 1;
             outbox.setRetryCount(newRetry);
             outbox.setLastError(ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
-            if (newRetry >= MAX_RETRIES && !outbox.getTopic().startsWith("refund.") && !"audit.recorded".equals(outbox.getTopic())) {
+            long backoffSeconds = Math.min(MAX_BACKOFF_SECONDS, BASE_BACKOFF_SECONDS * (1L << Math.min(newRetry - 1, 6)));
+            outbox.setNextAttemptAt(Instant.now().plusSeconds(backoffSeconds));
+            boolean neverFail = outbox.getTopic().startsWith("refund.")
+                    || "audit.recorded".equals(outbox.getTopic())
+                    || CRITICAL_TOPICS.contains(outbox.getTopic());
+            if (newRetry >= MAX_RETRIES && !neverFail) {
                 outbox.setStatus("FAILED");
                 LOG.error("event=outbox_event_max_retries_exceeded outboxId={} eventId={} topic={} error={}",
                         outbox.getId(), outbox.getEventId(), outbox.getTopic(), ex.getMessage());
+            } else if (newRetry >= MAX_RETRIES) {
+                LOG.error("event=outbox_critical_event_retrying outboxId={} eventId={} topic={} retryCount={} nextBackoffSec={} error={}",
+                        outbox.getId(), outbox.getEventId(), outbox.getTopic(), newRetry, backoffSeconds, ex.getMessage());
             } else {
-                LOG.warn("event=outbox_event_send_retry outboxId={} eventId={} retryCount={} error={}",
-                        outbox.getId(), outbox.getEventId(), newRetry, ex.getMessage());
+                LOG.warn("event=outbox_event_send_retry outboxId={} eventId={} retryCount={} nextBackoffSec={} error={}",
+                        outbox.getId(), outbox.getEventId(), newRetry, backoffSeconds, ex.getMessage());
             }
             outboxEventRepository.save(outbox);
         }

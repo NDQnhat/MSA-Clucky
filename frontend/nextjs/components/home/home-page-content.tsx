@@ -22,7 +22,7 @@ interface HomePageContentProps {
   categories: HomeCategorySummary[];
   featuredCombos: ProductItem[];
   featuredProducts: ProductItem[];
-  comboCategoryId: number;
+  comboCategoryId?: number;
   availableVoucherCount: number;
   openStoreCount: number;
 }
@@ -106,7 +106,7 @@ export function HomePageContent({
           <SectionHeading
             eyebrow={t("home.combosEyebrow")}
             title={t("home.combosTitle")}
-            href={`/menu?cat=${comboCategoryId}`}
+            href={comboCategoryId ? `/menu?cat=${comboCategoryId}` : "/menu"}
             linkLabel={t("home.allCombos")}
           />
           <div className="home-featured-grid">

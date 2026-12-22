@@ -1,15 +1,27 @@
 package com.clucky.cartorderservice.cart;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 
 import java.util.List;
 
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class UpdateCartItemRequest {
+    @Min(value = 1, message = "Quantity must be greater than 0")
+    @Max(value = 99, message = "Quantity must not exceed 99")
     private Integer quantity;
+    @Size(max = 500)
     private String note;
-    private List<Long> optionIds;
-    private List<Long> toppingIds;
+    @Size(max = 50)
+    private List<@Positive Long> optionIds;
+    @Size(max = 50)
+    private List<@Positive Long> toppingIds;
+    @Size(max = 50)
+    @Valid
     private List<ComboSelectionDto> comboSelections;
 
     public UpdateCartItemRequest() {}

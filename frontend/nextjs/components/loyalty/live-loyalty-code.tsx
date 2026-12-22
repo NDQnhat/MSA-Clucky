@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { useTranslations } from "next-intl";
-import { Copy, RefreshCw, ShieldCheck, Timer } from "lucide-react";
+import { Check, Copy, RefreshCw, ShieldCheck, Timer } from "lucide-react";
 import { loyaltyApi, type LoyaltyLiveCode } from "@/lib/loyalty";
 import { onBeforeLogout } from "@/lib/session";
 import styles from "./live-loyalty-code.module.css";
@@ -15,12 +15,31 @@ export function LiveLoyaltyCode({ customerId }: { customerId: number }) {
   const [remaining, setRemaining] = useState(0);
   const [visible, setVisible] = useState(false);
   const [error, setError] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const codeRef = useRef<LoyaltyLiveCode | null>(null);
   const timeOffsetRef = useRef(0);
   const generationRef = useRef(0);
   const requestRef = useRef(false);
   const pendingOpenRef = useRef<Promise<LoyaltyLiveCode> | null>(null);
   const rotatedRef = useRef<string | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  const handleCopy = useCallback(async (text: string) => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopyState("idle");
+    }, 2000);
+  }, []);
 
   const setCode = useCallback((value: LoyaltyLiveCode | null) => {
     codeRef.current = value;
@@ -171,7 +190,11 @@ export function LiveLoyaltyCode({ customerId }: { customerId: number }) {
           <span className={styles.label}>{t("liveTextLabel")}</span>
           <div className={styles.code}>{current.loyaltyTextCode}</div>
           <p className={styles.hint}>{t("liveTextHint")}</p>
-          <button type="button" className={styles.copy} onClick={() => { void navigator.clipboard.writeText(current.loyaltyTextCode); }}>{t("liveCopy")} <Copy size={15} aria-hidden="true" /></button>
+          <button type="button" className={styles.copy} onClick={() => { void handleCopy(current.loyaltyTextCode); }}>
+            {copyState === "copied" ? t("liveCopied") : t("liveCopy")}{" "}
+            {copyState === "copied" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+          </button>
+          {copyState === "failed" && <p className={styles.hint} role="alert">{t("liveCopyFailed")}</p>}
           <p className={styles.timer} role="timer"><Timer size={18} aria-hidden="true" />{t("liveExpiry", { seconds: remaining })}</p>
           <div className={styles.bar}><div style={{ width: `${timeProgress}%` }} /></div>
           <p className={styles.hint}>{t("liveQrHint")}</p>

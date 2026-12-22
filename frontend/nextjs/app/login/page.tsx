@@ -12,6 +12,7 @@ import { AuthShell } from "@/components/auth/auth-shell";
 import { GoogleAuthFlow } from "@/components/auth/google-auth-flow";
 import { Input } from "@/components/ui/input";
 import { authApi } from "@/lib/api";
+import { sanitizeRedirect, withRedirect } from "@/lib/url-safety";
 
 export default function LoginPage() {
   const t = useTranslations();
@@ -21,6 +22,11 @@ export default function LoginPage() {
   const [identifier, setIdentifier] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [error, setError] = React.useState<unknown>(null);
+  const [redirectTarget, setRedirectTarget] = React.useState("");
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    setRedirectTarget(sanitizeRedirect(new URLSearchParams(window.location.search).get("redirect"), ""));
+  }, []);
   useFeedback(error ? (typeof error === "string" && t.has(error) ? t(error) : errorMessage(error)) : null);
   const [loading, setLoading] = React.useState(false);
 
@@ -45,8 +51,7 @@ export default function LoginPage() {
       if (!task.isCurrent()) return;
       notify.success(t("common.feedback.signedIn"));
       const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-      const redirect = params?.get("redirect") || "/account";
-      router.push(redirect.startsWith("/") && !redirect.startsWith("//") && !redirect.includes("\\") ? redirect : "/account");
+      router.push(sanitizeRedirect(params?.get("redirect"), "/account"));
     } catch (err) {
       if (!task.isCurrent()) return;
 
@@ -87,7 +92,7 @@ export default function LoginPage() {
             required
           />
           <div className="auth-links">
-            <Link href="/forgot-password">{t("auth.login.forgotPassword")}</Link>
+            <Link href={withRedirect("/forgot-password", redirectTarget)}>{t("auth.login.forgotPassword")}</Link>
           </div>
           <button
             type="submit"
@@ -97,7 +102,7 @@ export default function LoginPage() {
             {loading ? t("auth.login.loading") : t("auth.login.action")}
           </button>
           <span className="auth-footer-link">
-            {t("auth.login.noAccount")}{" "}<Link href="/register">{t("auth.login.signUp")}</Link>
+            {t("auth.login.noAccount")}{" "}<Link href={withRedirect("/register", redirectTarget)}>{t("auth.login.signUp")}</Link>
           </span>
         </form>
       </GoogleAuthFlow>

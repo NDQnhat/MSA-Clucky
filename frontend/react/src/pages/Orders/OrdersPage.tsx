@@ -52,6 +52,7 @@ import { OrderSoundButton } from "../../components/ui/OrderSoundButton";
 import { displayPaymentStatus, fulfillmentLabel } from "../../lib/order-fulfillment";
 import { paymentColor, paymentLabels } from "./presentation";
 import { ordersApi } from "../../lib/api";
+import { pickLocalized } from "../../lib/bilingual";
 
 export const OrdersPage: React.FC = () => {
   const { t } = useTranslation();
@@ -171,7 +172,10 @@ export const OrdersPage: React.FC = () => {
               customerName: target.customerName,
               customerPhone: target.customerPhone,
               storeId: target.storeId,
-              storeName: stores.find((s) => Number(s.id) === Number(target.storeId))?.name || target.storeName,
+              storeName: (() => {
+                const matched = stores.find((s) => Number(s.id) === Number(target.storeId));
+                return matched ? pickLocalized(matched.nameI18n, matched.name, locale) : target.storeName;
+              })(),
               orderType: target.orderType,
               deliveryAddress: target.deliveryAddress,
               status: "PREPARING",
@@ -517,6 +521,7 @@ export const OrdersPage: React.FC = () => {
               type="date"
               aria-label={t("business:dateFilter.pickDateAria")}
               value={selectedDate}
+              max={todayVn}
               onChange={e => setSelectedDate(e.target.value)}
               className="admin-orders-date-input"
             />
@@ -524,6 +529,7 @@ export const OrdersPage: React.FC = () => {
               type="button"
               className="admin-orders-date-step-btn"
               title={t("business:dateFilter.nextDay")}
+              disabled={!selectedDate || selectedDate >= todayVn}
               onClick={() => setSelectedDate(prev => shiftDateYmd(prev || todayVn, 1))}
             >
               <ChevronRight size={15} />
@@ -620,7 +626,10 @@ export const OrdersPage: React.FC = () => {
               style={{ width: 220 }}
               options={[
                 { value: "ALL", label: t("business:stores.allStores") },
-                ...Array.from(new Map(orders.map(order => [order.storeId, order.storeName]))).map(([value, label]) => ({ value, label })),
+                ...Array.from(new Map(orders.map(order => {
+                  const matched = stores.find((s) => Number(s.id) === Number(order.storeId));
+                  return [order.storeId, matched ? pickLocalized(matched.nameI18n, matched.name, locale) : order.storeName] as const;
+                }))).map(([value, label]) => ({ value, label })),
               ]}
             />
           )}

@@ -33,8 +33,12 @@ import org.springframework.security.web.access.AccessDeniedHandler;
 public class SecurityConfig {
     @Bean
     JwtDecoder jwtDecoder(JwtSettings settings, StringRedisTemplate redis) {
-        byte[] key = settings.secret() == null ? new byte[0] : settings.secret().getBytes(StandardCharsets.UTF_8);
-        if (key.length < 32 || settings.secret().startsWith("change-") || settings.secret().contains("replace-")) {
+        String secret = settings.secret();
+        byte[] key = secret == null ? new byte[0] : secret.getBytes(StandardCharsets.UTF_8);
+        String lower = secret == null ? "" : secret.toLowerCase(java.util.Locale.ROOT);
+        if (key.length < 32 || lower.startsWith("change-") || lower.contains("change-me")
+                || lower.contains("replace-") || lower.contains("example")
+                || lower.contains("placeholder") || lower.contains("clucky-dev-secret")) {
             throw new IllegalStateException("Configure a strong JWT_SECRET with at least 32 bytes");
         }
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(new SecretKeySpec(key, "HmacSHA256"))
@@ -51,6 +55,14 @@ public class SecurityConfig {
         converter.setJwtGrantedAuthoritiesConverter(token -> List.of(
                 new SimpleGrantedAuthority("ROLE_" + token.getClaimAsString("role"))));
         AuthenticationEntryPoint unauthorized = (request, response, failure) -> {
+            if (isSessionStoreUnavailable(failure)) {
+                request.setAttribute(CorrelationIdFilter.ERROR_CODE, "DEPENDENCY_UNAVAILABLE");
+                response.setStatus(503);
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                mapper.writeValue(response.getOutputStream(),
+                        ApiError.of(HttpStatus.SERVICE_UNAVAILABLE, request.getRequestURI()));
+                return;
+            }
             request.setAttribute(CorrelationIdFilter.ERROR_CODE, "UNAUTHENTICATED");
             response.setStatus(401);
             response.setHeader("WWW-Authenticate", "Bearer");
@@ -82,5 +94,12 @@ public class SecurityConfig {
                         .authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden))
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden));
         return http.build();
+    }
+
+    private static boolean isSessionStoreUnavailable(Throwable failure) {
+        for (Throwable cur = failure; cur != null; cur = cur.getCause()) {
+            if (cur instanceof AccessTokenValidator.SessionStoreUnavailableException) return true;
+        }
+        return false;
     }
 }

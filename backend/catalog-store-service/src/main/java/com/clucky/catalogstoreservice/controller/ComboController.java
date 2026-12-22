@@ -32,7 +32,7 @@ public class ComboController {
             @RequestHeader(value = "Accept-Language", required = false) String acceptLanguage) {
         String resolvedLang = LocaleResolverHelper.resolve(lang, acceptLanguage);
         return ResponseEntity.ok()
-                .cacheControl(CacheControl.maxAge(60, TimeUnit.SECONDS).cachePublic())
+                .cacheControl(activeOnly ? CacheControl.maxAge(60, TimeUnit.SECONDS).cachePublic() : CacheControl.noStore())
                 .varyBy("Accept-Language")
                 .body(comboService.getAllCombos(storeId, activeOnly, resolvedLang));
     }

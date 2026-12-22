@@ -13,13 +13,23 @@ public class CustomerProfileClient {
     private final RestClient client;
     private final String url;
     private final com.clucky.cartorderservice.config.JwtSettings settings;
-    public CustomerProfileClient(RestClient client, @Value("${clucky.identity.service-url:http://identity-service}") String url,
+    private final String internalHmacSecret;
+
+    public CustomerProfileClient(RestClient client, String url,
             com.clucky.cartorderservice.config.JwtSettings settings) {
+        this(client, url, settings, "");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CustomerProfileClient(RestClient client, @Value("${clucky.identity.service-url:http://identity-service}") String url,
+            com.clucky.cartorderservice.config.JwtSettings settings,
+            @Value("${clucky.security.internal-hmac-secret:}") String internalHmacSecret) {
         var factory = new org.springframework.http.client.JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
                 .connectTimeout(java.time.Duration.ofSeconds(5)).build());
         factory.setReadTimeout(java.time.Duration.ofSeconds(10));
         this.client = client.mutate().requestFactory(factory).build(); this.url = url;
         this.settings = settings;
+        this.internalHmacSecret = internalHmacSecret == null ? "" : internalHmacSecret;
     }
     public record Contact(long userId, String role, String email, boolean emailVerified) {
         @Override public String toString() { return "Contact[email redacted]"; }
@@ -42,7 +52,8 @@ public class CustomerProfileClient {
     private Contact contact(Long customerId) {
         if (customerId == null || customerId <= 0) throw new ApiException(ErrorCode.VALIDATION_ERROR);
         try {
-            byte[] key = settings.secret() == null ? new byte[0] : settings.secret().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            String secret = !internalHmacSecret.isBlank() ? internalHmacSecret : settings.secret();
+            byte[] key = secret == null ? new byte[0] : secret.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             if (key.length < 32) throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
             long timestamp = java.time.Instant.now().getEpochSecond();
             var mac = javax.crypto.Mac.getInstance("HmacSHA256");

@@ -34,7 +34,9 @@ class SessionRevocationServiceTest {
         Jwt token = Jwt.withTokenValue("test-token").header("alg", "HS256").subject("7")
                 .audience(List.of("clucky-api")).issuedAt(Instant.ofEpochSecond(100))
                 .expiresAt(Instant.ofEpochSecond(200)).claim("role", "CUSTOMER").claim("sid", "device-a").build();
-        assertTrue(new AccessTokenValidator("clucky-api", service).validate(token).hasErrors());
+        var ex = assertThrows(org.springframework.security.authentication.AuthenticationServiceException.class,
+                () -> new AccessTokenValidator("clucky-api", service).validate(token));
+        assertEquals("Session store unavailable", ex.getMessage());
     }
 
     @Test

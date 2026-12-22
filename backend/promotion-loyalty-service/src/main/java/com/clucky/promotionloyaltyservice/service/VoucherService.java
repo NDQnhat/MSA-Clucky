@@ -36,11 +36,20 @@ import java.util.Objects;
 @Service
 public class VoucherService {
 
+    private static final org.springframework.data.redis.core.script.DefaultRedisScript<Long> VALIDATE_RATE_LIMIT_SCRIPT =
+            new org.springframework.data.redis.core.script.DefaultRedisScript<>(
+                    "local c = redis.call('INCR', KEYS[1]); "
+                            + "if c == 1 or redis.call('TTL', KEYS[1]) == -1 then redis.call('EXPIRE', KEYS[1], ARGV[1]); end; "
+                            + "return c;",
+                    Long.class);
+
     private final VoucherRepository voucherRepository;
     private final VoucherAuditOutbox audit;
     private final VoucherStoreVerifier stores;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.data.redis.core.StringRedisTemplate redis;
 
     public VoucherService(VoucherRepository voucherRepository, VoucherAuditOutbox audit, VoucherStoreVerifier stores) {
         this.voucherRepository = voucherRepository;
@@ -59,6 +68,7 @@ public class VoucherService {
     @Transactional(readOnly = true)
     public ValidateVoucherResponse validateVoucher(ValidateVoucherRequest request, String lang) {
         boolean isEn = "en".equalsIgnoreCase(lang);
+        limitPublicValidation();
         if (request == null || request.getCode() == null || request.getCode().trim().isEmpty()) {
             return ValidateVoucherResponse.invalid(null, ErrorCode.VALIDATION_ERROR.name(),
                     isEn ? "Voucher code is required." : "Mã ưu đãi không được để trống.");
@@ -78,18 +88,10 @@ public class VoucherService {
         Voucher voucher = optVoucher.get();
         Instant now = Instant.now();
 
-        // 1. Status Check
-        if (voucher.getStatus() == VoucherStatus.DISABLED) {
-            return ValidateVoucherResponse.invalid(cleanCode, ErrorCode.VOUCHER_INACTIVE.name(),
-                    isEn ? "This voucher is temporarily disabled." : "Mã ưu đãi hiện đang tạm khóa.");
-        }
-        if (voucher.getStatus() == VoucherStatus.PENDING_APPROVAL) {
-            return ValidateVoucherResponse.invalid(cleanCode, ErrorCode.VOUCHER_INACTIVE.name(),
-                    isEn ? "This voucher is pending approval." : "Mã ưu đãi đang trong trạng thái chờ duyệt.");
-        }
-        if (voucher.getStatus() == VoucherStatus.REJECTED) {
-            return ValidateVoucherResponse.invalid(cleanCode, ErrorCode.VOUCHER_INACTIVE.name(),
-                    isEn ? "This voucher proposal was rejected." : "Mã ưu đãi đã bị từ chối phê duyệt.");
+        // 1. Status Check — do not leak internal approval states (PENDING_APPROVAL / REJECTED).
+        if (voucher.getStatus() == VoucherStatus.PENDING_APPROVAL || voucher.getStatus() == VoucherStatus.REJECTED) {
+            return ValidateVoucherResponse.invalid(null, ErrorCode.VOUCHER_NOT_FOUND.name(),
+                    isEn ? "Voucher code not found." : "Không tìm thấy mã voucher.");
         }
         if (voucher.getStatus() != VoucherStatus.ACTIVE) {
             return ValidateVoucherResponse.invalid(cleanCode, ErrorCode.VOUCHER_INACTIVE.name(),
@@ -174,8 +176,43 @@ public class VoucherService {
             calculatedDiscount = orderAmount;
         }
 
-        VoucherResponse voucherDto = VoucherResponse.fromEntity(voucher, now, lang);
+        VoucherResponse voucherDto = VoucherResponse.fromPublicEntity(voucher, now, lang);
         return ValidateVoucherResponse.valid(calculatedDiscount, voucherDto);
+    }
+
+    private void limitPublicValidation() {
+        if (redis == null) {
+            return;
+        }
+        var authentication = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_INTERNAL_SERVICE".equals(a.getAuthority()))) {
+            return;
+        }
+        String subject = "anonymous";
+        if (authentication instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken token) {
+            subject = "u:" + token.getToken().getSubject();
+        } else if (org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+                instanceof org.springframework.web.context.request.ServletRequestAttributes attrs) {
+            String remote = attrs.getRequest().getRemoteAddr();
+            if (remote != null && !remote.isBlank()) {
+                subject = "ip:" + remote;
+            }
+        }
+        try {
+            String key = "clucky:voucher:validate:" + subject;
+            Long count = redis.execute(VALIDATE_RATE_LIMIT_SCRIPT, List.of(key), "60");
+            if (count == null) {
+                throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            if (count > 30) {
+                throw new ApiException(ErrorCode.TOO_MANY_REQUESTS);
+            }
+        } catch (ApiException failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
     }
 
     /**

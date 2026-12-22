@@ -3,7 +3,8 @@ import { notify } from "@/components/feedback";
 import { useTranslations } from "next-intl";
 import { useLocaleTools } from "@/lib/i18n/hooks";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { getErrorMessage } from "@/lib/api";
 import Link from "@/components/ui-loader/navigation-link";
 import { useNavigationRouter as useRouter } from "@/components/ui-loader/use-navigation-router";
 import { useOrder } from "@/components/order/order-provider";
@@ -164,12 +165,22 @@ export default function OrdersHistoryPage() {
       return sortBy === "OLDEST" ? timeA - timeB : timeB - timeA;
     });
 
+  const reorderLockRef = useRef(false);
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
   const handleReorder = async (order: Order) => {
+    if (reorderLockRef.current) return;
+    reorderLockRef.current = true;
+    setReorderingId(order.id);
     try {
       await reorder(order);
       notify.success(t("business.orders.itemsFromOrderHaveBeenAddedToYourCart", { value1: order.orderCode }));
       router.push(`/checkout?storeId=${encodeURIComponent(order.storeId)}`);
-    } catch {}
+    } catch (err) {
+      notify.error(getErrorMessage(err));
+    } finally {
+      reorderLockRef.current = false;
+      setReorderingId(null);
+    }
   };
 
   return (
@@ -455,6 +466,7 @@ export default function OrdersHistoryPage() {
                 <div className={styles.cardActions}>
                   <button
                     type="button"
+                    disabled={reorderingId === order.id}
                     onClick={() => handleReorder(order)}
                     className={styles.reorderBtn}
                   >

@@ -38,6 +38,8 @@ function publish(user: SessionUser | null, broadcast = false) {
     try {
       localStorage.removeItem(`clucky_profile_ui_v1:${state.user.userId}`);
       localStorage.removeItem("clucky_assistant_session_id");
+      localStorage.removeItem("clucky_guest_session_id");
+      sessionStorage.removeItem("clucky:checkout-draft:v1");
     } catch {}
   }
   state = { user, ready: true, error: null, revision: state.revision + (changed ? 1 : 0) };
@@ -197,6 +199,12 @@ export async function endSession(path = "/api/auth/logout", body?: unknown) {
     try {
       return await send<{ message?: string }>(path, { method: "POST", body: JSON.stringify(body) });
     } finally {
+      if (typeof window !== "undefined") {
+        try {
+          localStorage.removeItem("clucky_guest_session_id");
+          sessionStorage.removeItem("clucky:checkout-draft:v1");
+        } catch {}
+      }
       // A failed logout request must never leave the previous account visible.
       publish(null, true);
     }

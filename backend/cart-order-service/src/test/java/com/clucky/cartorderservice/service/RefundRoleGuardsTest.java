@@ -245,18 +245,28 @@ class RefundRoleGuardsTest {
         var refund = refund(order, "WAITING_BANK_DETAILS");
         refund.setBankAccountNo(null);
         refund.setBankBin(null);
+        refund.setBankDetailsVersion(2);
+        refund.setReviewedBy(99L);
+        refund.setReviewedAt(Instant.now());
+        refund.setReviewRole("STORE_MANAGER");
         cancellation();
         when(refundRepo.findAllByOrderId(1L)).thenReturn(List.of(refund));
         when(refundRepo.saveAndFlush(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
-        var request = new CreateRefundRequest(1L, "Reason", "970422", "MBBank", "0924517780", "NDQN");
+        var stale = new CreateRefundRequest(1L, "Reason", "970422", "MBBank", "0924517780", "NDQN", 1);
+        assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(ApiException.class, () -> service.createRefundRequest(stale)).getCode());
+
+        var request = new CreateRefundRequest(1L, "Reason", "970422", "MBBank", "0924517780", "NDQN", 2);
         var result = service.createRefundRequest(request);
 
         assertTrue(result.created());
         assertEquals("970422", result.refund().bankBin());
         assertEquals("0924517780", result.refund().bankAccountNo());
         assertEquals("NDQN", result.refund().bankAccountName());
-        assertEquals("APPROVED", result.refund().status());
+        assertEquals("PENDING", result.refund().status());
+        assertNull(refund.getReviewedBy());
+        assertNull(refund.getReviewedAt());
+        assertNull(refund.getReviewRole());
         verify(refundRepo).saveAndFlush(refund);
     }
 

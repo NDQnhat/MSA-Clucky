@@ -476,7 +476,11 @@
     "serving": "/serving",
     "thisDishIsTemporarilySoldOut": "This dish is temporarily sold out",
     "addedToCart": "Added to cart!",
-    "addToCart": "Add to cart · {value1}"
+    "addToCart": "Add to cart · {value1}",
+    "switchStoreTitle": "Switch branch?",
+    "switchStoreDescription": "Your cart currently has items from another branch. Clear your cart and add this item from the selected branch?",
+    "switchStoreKeep": "Keep current cart",
+    "switchStoreConfirm": "Switch branch & add"
   },
   "shipmentcard": {
     "shipmentCreated": "Shipment created",
@@ -766,6 +770,7 @@
     "loadError": "Unable to load reviews right now.",
     "retry": "Try again",
     "customerLabel": "Customer #{value1}",
+    "verifiedCustomer": "Verified customer",
     "storeBadge": "Store #{value1}",
     "orderBadge": "Order #{value1}",
     "editedTag": "Edited",

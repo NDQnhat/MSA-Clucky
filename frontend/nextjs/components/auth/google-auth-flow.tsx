@@ -10,6 +10,7 @@ import { authApi, type AuthTokens, type LegalConsentInput } from "@/lib/api";
 import { getGoogleIdentity } from "@/lib/google-auth";
 import { GoogleButton } from "./google-button";
 import { GoogleCompletePassword } from "./google-complete-password";
+import { sanitizeRedirect } from "@/lib/url-safety";
 import styles from "./auth-shared.module.css";
 
 export function GoogleAuthFlow({ children }: { children: ReactNode }) {
@@ -29,9 +30,7 @@ export function GoogleAuthFlow({ children }: { children: ReactNode }) {
     if (!tokens.userId)
       throw new Error(t("business.googleauthflow.invalidSignInResponsePleaseTryAgain"));
     const redirect = new URLSearchParams(window.location.search).get("redirect");
-    const destination = redirect?.startsWith("/") && !redirect.startsWith("//") && !redirect.includes("\\")
-      ? redirect : "/";
-    router.replace(destination);
+    router.replace(sanitizeRedirect(redirect, "/"));
     notify.success(t("common.feedback.signedIn"));
   }
 

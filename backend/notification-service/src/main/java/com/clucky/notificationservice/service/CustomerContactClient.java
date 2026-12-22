@@ -2,6 +2,8 @@ package com.clucky.notificationservice.service;
 
 import com.clucky.notificationservice.config.JwtSettings;
 import jakarta.mail.internet.InternetAddress;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -15,13 +17,21 @@ import java.time.Instant;
 public class CustomerContactClient {
     private final RestClient client;
     private final JwtSettings settings;
+    private final String internalHmacSecret;
 
-    public CustomerContactClient(@LoadBalanced RestClient.Builder builder, JwtSettings settings) {
+    public CustomerContactClient(RestClient.Builder builder, JwtSettings settings) {
+        this(builder, settings, "");
+    }
+
+    @Autowired
+    public CustomerContactClient(@LoadBalanced RestClient.Builder builder, JwtSettings settings,
+            @Value("${clucky.security.internal-hmac-secret:}") String internalHmacSecret) {
         var factory = new org.springframework.http.client.JdkClientHttpRequestFactory(java.net.http.HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5)).build());
         factory.setReadTimeout(Duration.ofSeconds(10));
         this.client = builder.clone().baseUrl("http://identity-service").requestFactory(factory).build();
         this.settings = settings;
+        this.internalHmacSecret = internalHmacSecret;
     }
 
     public record Contact(long userId, String role, String email, boolean emailVerified) {
@@ -31,7 +41,9 @@ public class CustomerContactClient {
     public String verifiedEmail(Long customerId) {
         if (customerId == null || customerId <= 0) throw new IllegalArgumentException("Invalid customer identity");
         try {
-            byte[] key = settings.secret() == null ? new byte[0] : settings.secret().getBytes(StandardCharsets.UTF_8);
+            String activeSecret = internalHmacSecret != null && !internalHmacSecret.isBlank()
+                    ? internalHmacSecret : settings.secret();
+            byte[] key = activeSecret == null ? new byte[0] : activeSecret.getBytes(StandardCharsets.UTF_8);
             if (key.length < 32) throw new IllegalStateException();
             long timestamp = Instant.now().getEpochSecond();
             var mac = javax.crypto.Mac.getInstance("HmacSHA256");

@@ -104,7 +104,7 @@ public class CartController {
     @PutMapping("/items/{itemKey}")
     public ResponseEntity<CartDto> updateItem(
             @PathVariable("itemKey") String itemKey,
-            @RequestBody UpdateCartItemRequest updateRequest,
+            @Valid @RequestBody UpdateCartItemRequest updateRequest,
             @RequestParam(name = "lang", required = false) String lang,
             HttpServletRequest request,
             HttpServletResponse response) {

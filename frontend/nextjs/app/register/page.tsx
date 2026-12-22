@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { authApi } from "@/lib/api";
 import { ConsentField, useLegalConsent } from "@/components/legal/consent";
 import { validateRegistration, registrationServerErrors, passwordChecks, type RegistrationErrors } from "@/lib/registration-validation";
+import { sanitizeRedirect, withRedirect } from "@/lib/url-safety";
 
 export default function RegisterPage() {
   type RegistrationField = 'fullName' | 'phone' | 'password';
@@ -27,6 +28,11 @@ export default function RegisterPage() {
   const [password, setPassword] = React.useState("");
   const [fieldErrors, setFieldErrors] = React.useState<RegistrationErrors>({});
   const [submitted, setSubmitted] = React.useState(false);
+  const [redirectTarget, setRedirectTarget] = React.useState("");
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    setRedirectTarget(sanitizeRedirect(new URLSearchParams(window.location.search).get("redirect"), ""));
+  }, []);
   const formRef = React.useRef<HTMLFormElement>(null);
   const focusField = React.useRef<RegistrationField | null>(null);
   const [error, setError] = React.useState<unknown>(null);

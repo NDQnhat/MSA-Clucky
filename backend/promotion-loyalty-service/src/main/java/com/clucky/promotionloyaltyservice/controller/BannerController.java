@@ -5,9 +5,14 @@ import com.clucky.promotionloyaltyservice.dto.BannerRequest;
 import com.clucky.promotionloyaltyservice.dto.BannerResponse;
 import com.clucky.promotionloyaltyservice.dto.LocalizedText;
 import com.clucky.promotionloyaltyservice.service.BannerService;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Valid;
+import jakarta.validation.Validator;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -19,9 +24,16 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("/api/promotions/banners")
 public class BannerController {
     private final BannerService bannerService;
+    private final Validator validator;
 
     public BannerController(BannerService bannerService) {
+        this(bannerService, null);
+    }
+
+    @Autowired
+    public BannerController(BannerService bannerService, Validator validator) {
         this.bannerService = bannerService;
+        this.validator = validator;
     }
 
     @GetMapping
@@ -56,7 +68,7 @@ public class BannerController {
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<BannerResponse> createBanner(
             @RequestPart(value = "file", required = false) MultipartFile file,
-            @RequestPart(value = "data", required = false) BannerRequest data,
+            @Valid @RequestPart(value = "data", required = false) BannerRequest data,
             @RequestParam(value = "title", required = false) String title,
             @RequestParam(value = "titleEn", required = false) String titleEn,
             @RequestParam(value = "linkUrl", required = false) String linkUrl,
@@ -67,20 +79,29 @@ public class BannerController {
             @RequestParam(value = "isActive", required = false) Boolean isActive,
             @RequestParam(value = "imageUrl", required = false) String imageUrl,
             @RequestParam(value = "imagePublicId", required = false) String imagePublicId) {
-        BannerRequest request = data != null
-                ? data
-                : new BannerRequest(
-                        LocalizedText.of(title, titleEn),
-                        linkUrl,
-                        position,
-                        displayOrder,
-                        startAt,
-                        endAt,
-                        isActive,
-                        null,
-                        null,
-                        imageUrl,
-                        imagePublicId);
+        BannerRequest request;
+        if (data != null) {
+            request = data;
+        } else {
+            request = new BannerRequest(
+                    LocalizedText.of(title, titleEn),
+                    linkUrl,
+                    position,
+                    displayOrder,
+                    startAt,
+                    endAt,
+                    isActive,
+                    null,
+                    null,
+                    imageUrl,
+                    imagePublicId);
+            if (validator != null) {
+                Set<ConstraintViolation<BannerRequest>> violations = validator.validate(request);
+                if (!violations.isEmpty()) {
+                    throw new ConstraintViolationException(violations);
+                }
+            }
+        }
         return ResponseEntity.status(HttpStatus.CREATED).body(bannerService.createBanner(request, file));
     }
 

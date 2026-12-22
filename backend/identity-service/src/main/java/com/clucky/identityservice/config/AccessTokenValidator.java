@@ -1,7 +1,10 @@
 package com.clucky.identityservice.config;
 
 import com.clucky.identityservice.dto.Role;
+import com.clucky.identityservice.exception.ApiException;
+import com.clucky.identityservice.exception.ErrorCode;
 import com.clucky.identityservice.service.SessionRevocationService;
+import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
@@ -50,21 +53,38 @@ public final class AccessTokenValidator implements OAuth2TokenValidator<Jwt> {
 
             if (sessionRevocationService != null) {
                 String sid = token.getClaimAsString("sid");
-                if (sid == null || sid.isBlank() || token.getIssuedAt() == null
-                        || sessionRevocationService.isSessionRevoked(sid)) {
+                if (sid == null || sid.isBlank() || token.getIssuedAt() == null) {
                     return invalid();
                 }
                 Object precise = token.getClaim("issuedAtNs");
                 Instant issuedAt = precise instanceof Number nanos
                         ? Instant.ofEpochSecond(0, nanos.longValue()) : token.getIssuedAt();
-                if (sessionRevocationService.isUserRevoked(userId, issuedAt)) {
-                    return invalid();
+                try {
+                    if (sessionRevocationService.isSessionRevoked(sid)
+                            || sessionRevocationService.isUserRevoked(userId, issuedAt)) {
+                        return invalid();
+                    }
+                } catch (ApiException failure) {
+                    if (failure.getCode() == ErrorCode.DEPENDENCY_UNAVAILABLE) {
+                        throw new SessionStoreUnavailableException("Session store unavailable", failure);
+                    }
+                    throw failure;
+                } catch (RuntimeException failure) {
+                    throw new SessionStoreUnavailableException("Session store unavailable", failure);
                 }
             }
 
             return OAuth2TokenValidatorResult.success();
+        } catch (SessionStoreUnavailableException unavailable) {
+            throw unavailable;
         } catch (RuntimeException failure) {
             return invalid();
+        }
+    }
+
+    static final class SessionStoreUnavailableException extends AuthenticationServiceException {
+        SessionStoreUnavailableException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 

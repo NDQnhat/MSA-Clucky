@@ -34,9 +34,18 @@ public class ReviewAuditOutbox {
         if (correlationId == null || !correlationId.matches("[A-Za-z0-9._-]{1,128}")) {
             correlationId = UUID.randomUUID().toString();
         }
-        var payload = mapper.valueToTree(Map.of("actorId", actor.userId(), "actorRole", actor.role().name(),
-                "storeId", storeId, "action", action, "targetType", "REVIEW", "targetId", reviewId,
-                "detail", Map.of("before", before, "after", after)));
+        Map<String, Object> detail = new java.util.LinkedHashMap<>();
+        detail.put("before", before);
+        detail.put("after", after);
+        Map<String, Object> payloadMap = new java.util.LinkedHashMap<>();
+        payloadMap.put("actorId", actor.userId());
+        payloadMap.put("actorRole", actor.role().name());
+        payloadMap.put("storeId", storeId);
+        payloadMap.put("action", action);
+        payloadMap.put("targetType", "REVIEW");
+        payloadMap.put("targetId", reviewId);
+        payloadMap.put("detail", detail);
+        var payload = mapper.valueToTree(payloadMap);
         DomainEvent event = new DomainEvent(eventId, correlationId, "audit.recorded",
                 "review-report-service", Instant.now(), payload);
         try {

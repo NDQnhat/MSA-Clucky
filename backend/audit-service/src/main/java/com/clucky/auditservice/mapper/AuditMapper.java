@@ -31,14 +31,21 @@ public class AuditMapper {
     }
 
     private void copySafeFields(JsonNode original, ObjectNode safe) {
-            JsonNode session = original.get("sessionId");
-            if (session != null && session.isTextual() && session.asText().matches("[A-Za-z0-9._:-]{1,160}")) {
-                safe.set("sessionId", session);
+            for (String field : List.of("sessionId", "revokedSid")) {
+                JsonNode token = original.get(field);
+                if (token != null && token.isTextual() && token.asText().matches("[A-Za-z0-9._:-]{1,160}")) {
+                    safe.set(field, token);
+                }
+            }
+            JsonNode type = original.get("type");
+            if (type != null && type.isTextual() && type.asText().matches("[A-Za-z0-9._:-]{1,80}")) {
+                safe.set("type", type);
             }
             if ("SHARED_ACCOUNT_NOT_PERSON".equals(original.path("identity").asText())) {
                 safe.put("identity", "SHARED_ACCOUNT_NOT_PERSON");
             }
-            for (String field : List.of("storeId", "price", "amount", "quantity", "version", "replyId", "previousAccountId",
+            for (String field : List.of("storeId", "price", "amount", "quantity", "version", "sourceVersion", "newVersion",
+                    "limit", "count", "replyId", "previousAccountId",
                     "bankAccountId", "previousBankAccountId", "orderId", "attemptCount", "bankDetailsVersion",
                     "fee", "value", "totalLimit", "usedCount", "reservedCount", "minOrderAmount", "maxDiscount",
                     "spendPerPoint", "pointValue", "silverThreshold", "goldThreshold", "silverDiscount", "goldDiscount")) {
@@ -51,7 +58,9 @@ public class AuditMapper {
             }
             JsonNode role = original.get("role");
             if (role != null && (role.isNull() || role.isTextual()
-                    && role.asText().matches("CUSTOMER|STAFF|STORE_MANAGER|ADMIN|SHIPPER"))) { safe.set("role", role); }
+                    && role.asText().matches("ADMIN|STORE_MANAGER|STAFF|CUSTOMER|SHIPPER|SYSTEM|INTERNAL_SERVICE"))) {
+                safe.set("role", role);
+            }
             for (String field : List.of("status", "beforeStatus", "afterStatus")) {
                 JsonNode status = original.get(field);
                 if (status != null && status.isTextual() && status.asText().matches(

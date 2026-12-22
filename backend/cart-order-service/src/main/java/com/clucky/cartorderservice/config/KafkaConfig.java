@@ -67,6 +67,23 @@ public class KafkaConfig {
                         var value = original.path("payload").get(name);
                         if (value != null && (value.isNumber() || value.isBoolean())) payload.set(name, value);
                     }
+                    var orderSource = original.path("payload").get("orderSource");
+                    if (orderSource != null && orderSource.isTextual()
+                            && ("WEB".equals(orderSource.asText()) || "COUNTER".equals(orderSource.asText()))) {
+                        payload.set("orderSource", orderSource);
+                    }
+                    var orderCode = original.path("payload").get("orderCode");
+                    if (orderCode != null && orderCode.isTextual()
+                            && orderCode.asText().matches("[A-Za-z0-9._-]{1,64}")) {
+                        payload.set("orderCode", orderCode);
+                    }
+                    var expiresAt = original.path("payload").get("expiresAt");
+                    if (expiresAt != null && expiresAt.isTextual() && expiresAt.asText().length() <= 64) {
+                        try {
+                            Instant.parse(expiresAt.asText());
+                            payload.set("expiresAt", expiresAt);
+                        } catch (java.time.format.DateTimeParseException ignored) { }
+                    }
                     quarantine.set("event", event);
                     quarantine.put("replayable", key != null);
                 }

@@ -16,10 +16,19 @@ x-environment: &environment
   DB_NAME: ${DB_NAME:-clucky}
   REDIS_HOST: redis
   REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
   JWT_ISSUER: ${JWT_ISSUER:-clucky-identity}
   JWT_AUDIENCE: ${JWT_AUDIENCE:-clucky-api}
+  INTERNAL_HMAC_SECRET: ${INTERNAL_HMAC_SECRET:-}
+  INTERNAL_HMAC_SECRET_PREVIOUS: ${INTERNAL_HMAC_SECRET_PREVIOUS:-}
+  OTP_HMAC_SECRET: ${OTP_HMAC_SECRET:-}
+  OTP_HMAC_SECRET_PREVIOUS: ${OTP_HMAC_SECRET_PREVIOUS:-}
+  LOYALTY_CONTACT_HMAC_KEY: ${LOYALTY_CONTACT_HMAC_KEY:-}
+  LOYALTY_CONTACT_HMAC_KEY_PREVIOUS: ${LOYALTY_CONTACT_HMAC_KEY_PREVIOUS:-}
+  EMAIL_ENC_KEY: ${EMAIL_ENC_KEY:-}
+  EMAIL_ENC_KEY_PREVIOUS: ${EMAIL_ENC_KEY_PREVIOUS:-}
   API_DOCS_ENABLED: "false"
 
 x-java: &java
@@ -47,6 +56,8 @@ services:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
     mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
     logging: *logging
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-clucky}
@@ -64,12 +75,16 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
     logging: *logging
-    command: [redis-server, --appendonly, 'yes', --maxmemory, 192mb, --maxmemory-policy, noeviction]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    command: [sh, -c, 'exec redis-server --appendonly yes --maxmemory 192mb --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"']
     volumes:
       - redis-data:/data
     healthcheck:
-      test: [CMD, redis-cli, ping]
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
       interval: 10s
       timeout: 5s
       retries: 12
@@ -78,6 +93,8 @@ services:
     image: apache/kafka:3.9.0
     restart: unless-stopped
     mem_limit: 768m
+    security_opt:
+      - no-new-privileges:true
     logging: *logging
     environment:
       KAFKA_NODE_ID: "1"
@@ -106,6 +123,8 @@ services:
     image: clucky-config-server:${IMAGE_TAG:?IMAGE_TAG is required}
     restart: unless-stopped
     mem_limit: 384m
+    security_opt:
+      - no-new-privileges:true
     logging: *logging
     environment:
       SERVER_PORT: "8888"
@@ -124,6 +143,8 @@ services:
     image: clucky-discovery-server:${IMAGE_TAG:?IMAGE_TAG is required}
     restart: unless-stopped
     mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
     logging: *logging
     environment:
       SERVER_PORT: "8761"
@@ -133,6 +154,8 @@ services:
 
   identity-service:
     <<: *java
+    # Required to read the SSH-owned 0600 Firebase service-account bind mount; other 11 Java services run non-root (10001).
+    user: "0:0"
     image: clucky-identity-service:${IMAGE_TAG:?IMAGE_TAG is required}
     environment:
       <<: *environment
@@ -194,7 +217,7 @@ services:
     image: clucky-shipping-service:${IMAGE_TAG:?IMAGE_TAG is required}
     environment:
       <<: *environment
-      SHIPPING_MOCK_ENABLED: ${SHIPPING_MOCK_ENABLED:-true}
+      SHIPPING_MOCK_ENABLED: ${SHIPPING_MOCK_ENABLED:-false}
       MAPBOX_DIRECTIONS_TOKEN: ${MAPBOX_DIRECTIONS_TOKEN:-${MAPBOX_GEOCODING_TOKEN:-${NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN:-}}}
 
   notification-service:
@@ -236,6 +259,7 @@ services:
       DB_NAME: ${DB_NAME:-clucky}
       REDIS_HOST: redis
       REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_ISSUER: ${JWT_ISSUER:-clucky-identity}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-clucky-api}
@@ -266,6 +290,7 @@ services:
     image: clucky-api-gateway:${IMAGE_TAG:?IMAGE_TAG is required}
     environment:
       <<: *environment
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,172.16.0.0/12}
       FRONTEND_CUSTOMER_URL: ${FRONTEND_CUSTOMER_URL:?FRONTEND_CUSTOMER_URL is required}
       FRONTEND_ADMIN_URL: ${FRONTEND_ADMIN_URL:?FRONTEND_ADMIN_URL is required}
     ports:

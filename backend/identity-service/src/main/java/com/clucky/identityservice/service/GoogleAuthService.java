@@ -59,6 +59,11 @@ public class GoogleAuthService {
 
     @Transactional
     public LoginResult login(String idToken) {
+        return login(idToken, null, null);
+    }
+
+    @Transactional
+    public LoginResult login(String idToken, String userAgent, String ipAddress) {
         FirebaseIdentityVerifier.Identity identity = verifier.verify(idToken);
         Long attempts;
         try {
@@ -89,7 +94,7 @@ public class GoogleAuthService {
                 user.setFirebaseUid(identity.uid());
                 users.saveAndFlush(user);
             }
-            return new LoginResult(auth.issueSession(user), null);
+            return new LoginResult(auth.issueSession(user, userAgent, ipAddress), null);
         }
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
@@ -106,6 +111,12 @@ public class GoogleAuthService {
 
     @Transactional
     public AuthService.AuthResult complete(String pendingToken, String password, LegalConsentRequest consent) {
+        return complete(pendingToken, password, consent, null, null);
+    }
+
+    @Transactional
+    public AuthService.AuthResult complete(String pendingToken, String password, LegalConsentRequest consent,
+            String userAgent, String ipAddress) {
         // Without a real transaction a successful signup and Redis cleanup
         // cannot be coordinated; never silently consume the pending token.
         if (!TransactionSynchronizationManager.isSynchronizationActive()
@@ -154,7 +165,7 @@ public class GoogleAuthService {
             throw new ApiException(ErrorCode.EMAIL_EXISTS);
         }
         legalDocuments.recordAcceptance(user.getId(), approved, "GOOGLE_COMPLETE");
-        AuthService.AuthResult result = auth.issueSession(user);
+        AuthService.AuthResult result = auth.issueSession(user, userAgent, ipAddress);
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {

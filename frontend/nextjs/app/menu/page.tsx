@@ -127,8 +127,7 @@ function MenuContent() {
           });
         const isSelectedComboCategory = Boolean(
           selectedCat &&
-            (selectedCat.id === 3 ||
-              isComboCategory([selectedCat.nameI18n?.vi, selectedCat.nameI18n?.en, selectedCat.name]))
+            isComboCategory([selectedCat.nameI18n?.vi, selectedCat.nameI18n?.en, selectedCat.name])
         );
         const isComboItem =
           p.comboItems !== undefined ||
@@ -159,7 +158,7 @@ function MenuContent() {
         if (sortOption === 'PRICE_DESC') return (b.basePrice || b.price) - (a.basePrice || a.price);
         return 0;
       });
-  }, [products, categories, selectedCategory, searchTerm, spicyFilter, sortOption, locale]);
+  }, [products, categories, selectedCategory, searchTerm, spicyFilter, sortOption]);
 
   const totalPages = Math.ceil(filteredProducts.length / ITEMS_PER_PAGE);
   const paginatedProducts = useMemo(() => {
@@ -496,7 +495,7 @@ function MenuContent() {
                   gap: 8,
                 }}
               >
-                <CategoryIcon id={cat.id} size={18} active={isActive} />
+                <CategoryIcon id={cat.id} name={cat.messageKey ? 'all' : pickLocalized(cat.nameI18n, cat.name, locale)} size={18} active={isActive} />
                 <span>{cat.messageKey ? t(cat.messageKey) : pickLocalized(cat.nameI18n, cat.name, locale)}</span>
               </button>
             );

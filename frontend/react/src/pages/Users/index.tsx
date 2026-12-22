@@ -8,7 +8,7 @@ import React, {
   useState,
 } from "react";
 import { usePageLoading } from "../../components/ui-loader/page-loading";
-import { Select, Button, Space, Tooltip } from "antd";
+import { Alert, Select, Button, Space, Tooltip } from "antd";
 import { TableColumnsType } from "antd";
 import {
   LockOutlined,
@@ -52,6 +52,7 @@ export const UsersPage: React.FC = () => {
   const actionRequest = useRef<AbortController | null>(null);
   usePageLoading(loading && initialLoad);
   const [apiAvailable, setApiAvailable] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [keyword, setKeyword] = useState("");
   const [roleFilter, setRoleFilter] = useState<string>("ALL");
   const [storeFilter, setStoreFilter] = useState<string>("ALL");
@@ -72,6 +73,7 @@ export const UsersPage: React.FC = () => {
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
+    setLoadError("");
     try {
       const data = await usersApi.list(undefined, controller.signal);
       if (controller.signal.aborted) return;
@@ -79,69 +81,11 @@ export const UsersPage: React.FC = () => {
       setApiAvailable(true);
     } catch (error) {
       if (controller.signal.aborted) return;
-      message.error(getErrorMessage(error));
+      const detail = getErrorMessage(error);
+      message.error(detail);
+      setLoadError(detail);
       setApiAvailable(false);
-      // Graceful fallback so the admin UI is still reviewable.
-      setUsers([
-        {
-          id: 1,
-          fullName: "Lê Phú Thịnh",
-          email: "admin@clucky.local",
-          phone: "0901000001",
-          role: "ADMIN",
-          status: "ACTIVE",
-        },
-        {
-          id: 2,
-          fullName: "Nguyễn Minh Anh",
-          email: "manager.d1@clucky.local",
-          phone: "0901000002",
-          role: "STORE_MANAGER",
-          storeId: 1,
-          storeName: "Clucky Lê Lợi (Q.1)",
-          status: "ACTIVE",
-        },
-        {
-          id: 3,
-          fullName: "Trần Quốc Bảo",
-          email: "staff.d1@clucky.local",
-          phone: "0901000003",
-          role: "STAFF",
-          storeId: 1,
-          storeName: "Clucky Lê Lợi (Q.1)",
-          status: "ACTIVE",
-        },
-        {
-          id: 4,
-          fullName: "Trần Gia Huy",
-          email: "manager.govap@clucky.local",
-          phone: "0901000006",
-          role: "STORE_MANAGER",
-          storeId: 2,
-          storeName: "Clucky Phan Văn Trị",
-          status: "ACTIVE",
-        },
-        {
-          id: 5,
-          fullName: "Phạm Thuỳ Linh",
-          email: "manager.thuduc@clucky.local",
-          phone: "0901000008",
-          role: "STORE_MANAGER",
-          storeId: 4,
-          storeName: "Clucky Thủ Đức",
-          status: "LOCKED",
-        },
-        {
-          id: 6,
-          fullName: "Vũ Quốc Khánh",
-          email: "shipper.khanh@clucky.local",
-          phone: "0901000011",
-          role: "SHIPPER",
-          storeId: 1,
-          storeName: "Clucky Lê Lợi (Q.1)",
-          status: "ACTIVE",
-        },
-      ]);
+      setUsers([]);
     } finally {
       if (!controller.signal.aborted && request.current === controller) {
         setLoading(false);
@@ -390,9 +334,6 @@ export const UsersPage: React.FC = () => {
           <p>{t("business:users.connectYourTeamManageAccountsAndAssignStores")}</p>
         </div>
         <div className={styles.introActions}>
-          {!apiAvailable && (
-            <span className={styles.demoBadge}>{t("business:users.sampleData")}</span>
-          )}
           <Button
             icon={<ReloadOutlined />}
             onClick={fetchUsers}
@@ -400,6 +341,20 @@ export const UsersPage: React.FC = () => {
           > {t("business:users.refreshList")} </Button>
         </div>
       </div>
+
+      {loadError && (
+        <Alert
+          type="error"
+          showIcon
+          message={loadError}
+          style={{ marginBottom: 16 }}
+          action={
+            <Button size="small" onClick={() => void fetchUsers()}>
+              {t("common:retry")}
+            </Button>
+          }
+        />
+      )}
 
       <section className={styles.metrics} aria-label={t("business:users.userOverview")}>
         {[

@@ -1,0 +1,5 @@
+# Production overrides for identity-service.
+clucky:
+  auth:
+    cookie:
+      secure: ${AUTH_COOKIE_SECURE:true}
