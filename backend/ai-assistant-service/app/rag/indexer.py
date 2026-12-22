@@ -100,7 +100,7 @@ def _upsert_document_sync(
                 )
                 counts = cur.fetchone()
                 has_vecs_needed = any(v is not None for _, v in chunks_with_vecs)
-                if counts and counts["cnt"] > 0 and (not has_vecs_needed or counts["vec_cnt"] > 0):
+                if counts and counts["cnt"] > 0 and (not has_vecs_needed or counts["vec_cnt"] >= counts["cnt"]):
                     return False, 0
 
             cur.execute(
@@ -142,18 +142,37 @@ def _upsert_document_sync(
     return True, len(chunks_with_vecs)
 
 
-def _document_unchanged_sync(source_type: str, source_id: str, lang: str, content_hash: str) -> bool:
+def _document_unchanged_sync(
+    source_type: str,
+    source_id: str,
+    lang: str,
+    content_hash: str,
+    require_embeddings: bool = False,
+) -> bool:
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT content_hash FROM ai_service.knowledge_documents
-                WHERE source_type = %s AND source_id = %s AND lang = %s
+                SELECT d.content_hash,
+                       COUNT(c.id) AS chunk_cnt,
+                       COUNT(c.embedding) AS vec_cnt
+                FROM ai_service.knowledge_documents d
+                LEFT JOIN ai_service.knowledge_chunks c ON c.document_id = d.id
+                WHERE d.source_type = %s AND d.source_id = %s AND d.lang = %s
+                GROUP BY d.id
                 """,
                 (source_type, source_id, lang),
             )
             row = cur.fetchone()
-            return bool(row and row.get("content_hash") == content_hash)
+            if not row or row.get("content_hash") != content_hash:
+                return False
+            chunk_cnt = int(row.get("chunk_cnt") or 0)
+            vec_cnt = int(row.get("vec_cnt") or 0)
+            if chunk_cnt == 0:
+                return False
+            if require_embeddings and vec_cnt < chunk_cnt:
+                return False
+            return True
 
 
 def _prune_stale_menu_docs_sync(active_keys: set[tuple[str, str, str]]) -> int:
@@ -192,8 +211,11 @@ async def _index_single_document(
     force: bool = False,
 ) -> tuple[bool, int, int]:
     digest = hashlib.sha256(f"{title}\n{body}\n{json.dumps(metadata, sort_keys=True)}".encode("utf-8")).hexdigest()
+    require_embeddings = get_settings().llm_configured
     if not force:
-        unchanged = await asyncio.to_thread(_document_unchanged_sync, source_type, source_id, lang, digest)
+        unchanged = await asyncio.to_thread(
+            _document_unchanged_sync, source_type, source_id, lang, digest, require_embeddings
+        )
         if unchanged:
             return False, 0, 0
     else:
@@ -389,11 +411,14 @@ async def run_reindex(force: bool = False) -> ReindexResponse:
             chunks_indexed += chunks_count
             embeddings_generated += emb_count
 
-    if menu_docs and not any(s.startswith("menu_") for s in skipped):
+    if menu_docs and not any(s.startswith("catalog_") for s in skipped):
         active_menu_keys = {(d["source_type"], d["source_id"], d["lang"]) for d in menu_docs}
         pruned = await asyncio.to_thread(_prune_stale_menu_docs_sync, active_menu_keys)
         if pruned:
             logger.info("Pruned %d stale menu RAG documents.", pruned)
+
+    if skipped:
+        logger.warning("Reindex skipped reasons (%d): %s", len(skipped), "; ".join(skipped))
 
     logger.info(
         "Reindex complete: docs=%d chunks=%d embeddings=%d skipped=%d",

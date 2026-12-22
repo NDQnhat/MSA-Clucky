@@ -12,6 +12,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(levelname)s [service=ai-assistant-service] %(name)s: %(message)s",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("clucky.ai.main")
 
 

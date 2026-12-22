@@ -35,12 +35,12 @@ async def embed_text(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> Option
 
             # Default: Gemini REST API
             base = (settings.llm_base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
-            model = settings.embedding_model or "text-embedding-004"
+            model = settings.embedding_model or "gemini-embedding-001"
             if not model.startswith("models/"):
                 model = f"models/{model}"
             resp = await client.post(
                 f"{base}/{model}:embedContent",
-                params={"key": settings.llm_api_key},
+                headers={"x-goog-api-key": settings.llm_api_key},
                 json={
                     "model": model,
                     "content": {"parts": [{"text": text[:6000]}]},
@@ -52,6 +52,15 @@ async def embed_text(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> Option
             data = resp.json()
             vec = data["embedding"]["values"]
             return [float(x) for x in vec]
+    except httpx.HTTPStatusError as exc:
+        logger.warning(
+            "Embedding API call failed (HTTP %d); continuing without vector.",
+            exc.response.status_code,
+        )
+        return None
     except Exception as exc:
-        logger.warning("Embedding API call failed; continuing without vector: %s", exc)
+        logger.warning(
+            "Embedding API call failed (%s); continuing without vector.",
+            type(exc).__name__,
+        )
         return None

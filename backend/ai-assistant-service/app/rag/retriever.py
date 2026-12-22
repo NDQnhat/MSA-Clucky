@@ -24,12 +24,41 @@ def _vector_search_sync(vec_literal: str, lang: Locale, top_k: int) -> list[dict
             return list(cur.fetchall())
 
 
-def _keyword_search_sync(tokens: list[str], lang: Locale, top_k: int) -> list[dict[str, Any]]:
-    if not tokens:
+_STOP_WORDS = {
+    "của", "cho", "với", "những", "các", "một", "nào", "này", "kia", "đây", "đó",
+    "tôi", "mình", "bạn", "em", "anh", "chị", "muốn", "cần", "và", "hay", "hoặc",
+    "thì", "là", "có", "không", "được", "làm", "sao", "như", "thế", "khi", "nếu",
+    "để", "về", "tại", "trong", "ra", "vào", "đã", "đang", "sẽ", "yêu", "cầu",
+    "hãy", "giúp", "xem", "biết", "hỏi", "vậy", "nhé", "ơi", "ở", "đâu",
+    "the", "and", "for", "with", "what", "which", "how", "can", "you", "your",
+    "want", "need", "about", "this", "that", "from", "are", "was", "were", "clucky",
+}
+
+_DOMAIN_PHRASES = (
+    "hủy đơn", "hoàn tiền", "giao hàng", "tích điểm", "thanh toán",
+    "đổi mật khẩu", "quên mật khẩu", "đăng nhập", "đăng ký", "tài khoản",
+    "bán chạy", "khuyến mãi", "mã giảm giá", "giờ mở cửa", "chi nhánh",
+    "nhận tại cửa hàng", "cancel order", "refund", "delivery", "loyalty",
+    "payment", "change password", "forgot password", "sign in", "best seller",
+    "opening hours", "pickup",
+)
+
+
+def _keyword_search_sync(
+    tokens: list[str],
+    phrases: list[str],
+    lang: Locale,
+    top_k: int,
+) -> list[dict[str, Any]]:
+    terms = [(tok, 1) for tok in tokens] + [(ph, 3) for ph in phrases]
+    if not terms:
         return []
-    conditions = " OR ".join("content ILIKE %s" for _ in tokens)
-    score_expr = " + ".join(f"(CASE WHEN content ILIKE %s THEN 1 ELSE 0 END)" for _ in tokens)
-    patterns = [f"%{tok}%" for tok in tokens]
+    conditions = " OR ".join("content ILIKE %s" for _ in terms)
+    score_expr = " + ".join(
+        f"(CASE WHEN content ILIKE %s THEN {weight} ELSE 0 END)"
+        for _, weight in terms
+    )
+    patterns = [f"%{text}%" for text, _ in terms]
     params = tuple(patterns) + (lang,) + tuple(patterns) + (top_k,)
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -55,9 +84,10 @@ async def retrieve_knowledge(query: str, lang: Locale, top_k: int = 5) -> list[d
         if rows:
             return rows
 
-    raw_tokens = re.findall(r"[0-9A-Za-zÀ-ỹ]{2,}", query.lower())
-    stop_words = {"của", "cho", "với", "những", "nào", "the", "and", "for", "with", "what", "which", "clucky"}
-    tokens = [tok for tok in dict.fromkeys(raw_tokens) if tok not in stop_words][:8]
-    if not tokens:
+    lowered = query.lower()
+    phrases = [ph for ph in _DOMAIN_PHRASES if ph in lowered][:4]
+    raw_tokens = re.findall(r"[0-9A-Za-zÀ-ỹ]{2,}", lowered)
+    tokens = [tok for tok in dict.fromkeys(raw_tokens) if tok not in _STOP_WORDS][:12]
+    if not tokens and not phrases:
         tokens = [query.strip()[:40]] if query.strip() else []
-    return await asyncio.to_thread(_keyword_search_sync, tokens, lang, top_k)
+    return await asyncio.to_thread(_keyword_search_sync, tokens, phrases, lang, top_k)

@@ -133,6 +133,12 @@ services:
         SERVICE_NAME: audit-service
   ai-assistant-service:
     mem_limit: 256m
+    environment:
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gemini-3.5-flash-lite}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-001}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
     build:
       context: ./backend/ai-assistant-service
       dockerfile: Dockerfile

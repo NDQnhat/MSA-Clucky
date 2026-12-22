@@ -250,6 +250,13 @@
   font-weight: 700;
 }
 
+.fallbackNote {
+  margin: -2px 0 0 4px;
+  font-size: 11px;
+  color: #6b6259;
+  font-style: italic;
+}
+
 .thinking {
   align-self: flex-start;
   display: inline-flex;

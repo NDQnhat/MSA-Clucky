@@ -19,6 +19,7 @@ import {
 import styles from "./chat-widget.module.css";
 
 const SESSION_STORAGE_KEY = "clucky_assistant_session_id";
+type ChatWidgetMessage = AssistantHistoryMessage & { fallback?: boolean };
 
 function getOrCreateAssistantSessionId(): string {
   if (typeof window === "undefined") return "ssr";
@@ -123,7 +124,7 @@ function ChatWidgetInner() {
   const [selectedStoreId, setSelectedStoreId] = useState<number | undefined>(urlStoreId);
   const [stores, setStores] = useState<StoreItem[]>([]);
   const [sessionId, setSessionId] = useState<string>("");
-  const [messages, setMessages] = useState<AssistantHistoryMessage[]>([]);
+  const [messages, setMessages] = useState<ChatWidgetMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [historyLoadedFor, setHistoryLoadedFor] = useState<string>("");
@@ -229,6 +230,7 @@ function ChatWidgetInner() {
           content: res.reply,
           recommendations: res.recommendations ?? [],
           timestamp: new Date().toISOString(),
+          fallback: Boolean(res.fallback),
         },
       ]);
     } catch {
@@ -366,6 +368,9 @@ function ChatWidgetInner() {
                     msg.content
                   )}
                 </div>
+                {msg.role === "assistant" && msg.fallback && (
+                  <p className={styles.fallbackNote}>{t("fallbackNote")}</p>
+                )}
                 {msg.role === "assistant" && msg.recommendations && msg.recommendations.length > 0 && (
                   <div className={styles.cardsGrid}>
                     {msg.recommendations.map(renderCard)}

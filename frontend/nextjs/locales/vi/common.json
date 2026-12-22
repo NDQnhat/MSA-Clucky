@@ -52,6 +52,7 @@
     "viewDish": "Xem món",
     "welcome": "Xin chào! Mình là trợ lý Clucky. Bạn muốn tìm món bán chạy, đồ uống mát mùa hè, ưu đãi hay kiểm tra đơn hàng?",
     "errorFallback": "Trợ lý đang bận hoặc mất kết nối tạm thời. Vui lòng thử lại sau ít phút nhé.",
+    "fallbackNote": "Đang hiển thị thông tin nhanh do trợ lý AI tạm gián đoạn.",
     "chipBestSellers": "Món bán chạy nhất?",
     "chipCheapest": "Món nào giá rẻ nhất?",
     "chipSummer": "Đồ uống mát mùa hè",

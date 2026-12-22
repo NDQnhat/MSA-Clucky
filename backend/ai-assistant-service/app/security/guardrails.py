@@ -47,6 +47,9 @@ _OUT_OF_SCOPE_PATTERNS = [
     re.compile(r"\b(kfc|jollibee|lotteria|mcdonald|popeyes|texas\s+chicken|burger\s+king)\b", re.I),
     re.compile(r"(tư\s+vấn\s+(y\s+tế|bệnh|thuốc|chứng\s+khoán|đầu\s+tư|luật)|medical\s+advice|financial\s+advice|legal\s+advice)", re.I),
     re.compile(r"(chính\s+trị|bầu\s+cử|tôn\s+giáo|politics|election)", re.I),
+    re.compile(r"(làm\s+thơ|viết\s+thơ|kể\s+chuyện\s+cười|viết\s+bài\s+văn|write\s+a\s+poem|tell\s+(me\s+)?a\s+joke)", re.I),
+    re.compile(r"(dịch\s+(câu|đoạn|văn\s+bản|tiếng)|translate\s+(this|the\s+following))", re.I),
+    re.compile(r"(thời\s+tiết\s+hôm\s+nay|weather\s+today|tổng\s+thống|president\s+of)", re.I),
 ]
 
 _IN_SCOPE_KEYWORDS = (
@@ -59,8 +62,13 @@ _IN_SCOPE_KEYWORDS = (
     "khuyến mãi", "ưu đãi", "voucher", "mã giảm", "promotion", "discount", "sale",
     "tích điểm", "điểm", "hạng", "thành viên", "loyalty", "point", "silver", "gold", "member",
     "giao hàng", "ship", "delivery", "pickup", "nhận tại", "phí ship", "shipping",
-    "thanh toán", "payment", "cod", "vietqr", "chuyển khoản", "bank transfer",
-    "đơn hàng", "order", "trạng thái", "status", "hủy đơn", "cancel", "hoàn tiền", "refund",
+    "thanh toán", "payment", "vietqr", "sepay", "chuyển khoản", "bank transfer",
+    "đơn hàng", "order", "trạng thái", "status", "hủy đơn", "hủy", "cancel", "hoàn tiền", "hoàn trả", "refund",
+    "lịch sử đơn", "theo dõi đơn", "tài khoản", "account", "hồ sơ", "profile",
+    "đăng nhập", "login", "sign in", "đăng ký", "register", "sign up",
+    "mật khẩu", "password", "quên mật khẩu", "đổi mật khẩu", "otp", "xác thực", "verify",
+    "thông báo", "notification", "địa chỉ giao", "thao tác", "hướng dẫn", "cách dùng", "sử dụng",
+    "hệ thống", "website", "trang web",
     "điều khoản", "chính sách", "bảo mật", "terms", "privacy", "policy", "faq", "đặt món", "giỏ hàng", "cart",
 )
 
@@ -145,7 +153,7 @@ def check_layer1_static(raw: str, locale: Locale) -> GuardrailResult:
             return GuardrailResult(allowed=True, cleaned_text=cleaned, intent="GREETING")
 
     lowered = cleaned.lower()
-    if any(kw in lowered for kw in _IN_SCOPE_KEYWORDS):
+    if any(kw in lowered for kw in _IN_SCOPE_KEYWORDS) or re.search(r"\bcod\b", lowered):
         return GuardrailResult(allowed=True, cleaned_text=cleaned, intent="IN_SCOPE")
 
     # Ambiguous query — allow Layer 1 LLM classifier (if configured) or conservative check.

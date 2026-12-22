@@ -52,6 +52,7 @@
     "viewDish": "View",
     "welcome": "Hi! I'm the Clucky Assistant. Ask me about best sellers, summer drinks, branch prices, promotions, or your recent orders.",
     "errorFallback": "The assistant is temporarily unavailable. Please try again in a moment.",
+    "fallbackNote": "Showing quick reference info while the AI model is temporarily unavailable.",
     "chipBestSellers": "Best sellers?",
     "chipCheapest": "Cheapest items?",
     "chipSummer": "Refreshing summer drinks",

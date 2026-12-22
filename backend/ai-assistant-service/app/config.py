@@ -29,8 +29,8 @@ class Settings(BaseSettings):
 
     llm_provider: str = "gemini"
     llm_api_key: str = ""
-    llm_model: str = "gemini-2.5-flash"
-    embedding_model: str = "text-embedding-004"
+    llm_model: str = "gemini-3.5-flash-lite"
+    embedding_model: str = "gemini-embedding-001"
     llm_base_url: str = ""
     llm_timeout_seconds: float = 20.0
     http_timeout_seconds: float = 5.0
