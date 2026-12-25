@@ -118,6 +118,8 @@ public class VoucherReservationService {
         if (!Set.of("PENDING_PAYMENT", "CONFIRMED", "PREPARING", "READY", "SHIPPING", "COMPLETED", "CANCELLED", "DELIVERY_FAILED", "MISSING").contains(status))
             throw new IllegalArgumentException("Invalid voucher settlement status");
         lockOrder(orderId);
+        if (Set.of("CANCELLED", "MISSING", "DELIVERY_FAILED", "COMPLETED").contains(status))
+            jdbc.update("INSERT INTO promotion_service.voucher_reservations(order_id,customer_id,state) VALUES (?,?,'RELEASED') ON CONFLICT DO NOTHING", orderId, customerId);
         var rows = jdbc.queryForList("SELECT * FROM promotion_service.voucher_reservations WHERE order_id=? FOR UPDATE", orderId);
         if (rows.isEmpty()) return;
         var row = rows.getFirst();
@@ -168,19 +170,6 @@ public class VoucherReservationService {
             }
             jdbc.update("UPDATE promotion_service.voucher_reservations SET state=?,event_id=?,correlation_id=?,updated_at=now() WHERE order_id=?",
                     state, eventId, correlationId, number(row, "order_id"));
-            repository.saveAndFlush(voucher);
-        } else if ("COMPLETED".equals(row.get("state")) && "RELEASED".equals(state)) {
-            long orderId = number(row, "order_id");
-            var voucher = repository.findByIdWithLock(number(row, "voucher_id"))
-                    .orElseThrow(() -> new ApiException(ErrorCode.VOUCHER_NOT_FOUND));
-            String reversalId = eventId == null ? "cancel-" + orderId : eventId;
-            int count = jdbc.update("UPDATE promotion_service.voucher_usages SET reversed_at=now(),reversal_id=?"
-                    + " WHERE order_id=? AND voucher_instance_id IS NULL AND printed_voucher_id IS NULL AND reversed_at IS NULL",
-                    reversalId, orderId);
-            if (count != 1) throw new ConflictException("Voucher reversal usage mismatch");
-            voucher.setUsedCount(Math.subtractExact(voucher.getUsedCount(), 1));
-            jdbc.update("UPDATE promotion_service.voucher_reservations SET state='RELEASED',event_id=?,correlation_id=?,updated_at=now() WHERE order_id=?",
-                    eventId, correlationId, orderId);
             repository.saveAndFlush(voucher);
         }
     }

@@ -93,7 +93,7 @@ test("cart preserves combo/options and server keys; failed mutations keep the ca
     submitted = route.request().postDataJSON();
     return route.fulfill({ status: 409, json: { code: "VOUCHER_INACTIVE" } });
   });
-  await page.goto(`${customer}/checkout`);
+  await page.goto(`${customer}/checkout?storeId=1`);
   await page.locator("#receiverName").fill("Regression Customer");
   await page.locator("#receiverPhone").fill("0901234567");
   await page.locator("#deliveryAddress").fill("123 Test Street");

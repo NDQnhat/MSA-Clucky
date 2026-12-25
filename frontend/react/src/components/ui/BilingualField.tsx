@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { LocalizedText } from '../../lib/bilingual';
 
 interface BilingualFieldProps {
+  id?: string;
   value?: LocalizedText;
   onChange?: (next: LocalizedText) => void;
   multiline?: boolean;
@@ -20,6 +21,7 @@ interface BilingualFieldProps {
 }
 
 export const BilingualField: React.FC<BilingualFieldProps> = ({
+  id,
   value = { vi: '', en: '' },
   onChange,
   multiline = false,
@@ -61,6 +63,7 @@ export const BilingualField: React.FC<BilingualFieldProps> = ({
         </div>
         <InputComponent
           {...commonProps}
+          id={id}
           disabled={disabled}
           value={current.vi}
           placeholder={viPlaceholder}
@@ -73,6 +76,7 @@ export const BilingualField: React.FC<BilingualFieldProps> = ({
         </div>
         <InputComponent
           {...commonProps}
+          id={id ? `${id}-en` : undefined}
           disabled={disabled}
           value={current.en}
           placeholder={enPlaceholder}

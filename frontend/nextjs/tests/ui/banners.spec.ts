@@ -60,7 +60,9 @@ test('admin banner create, edit, toggle and delete use persisted API data and ve
     if (request.method() === 'PUT') {
       const payload = request.postDataJSON();
       expect(payload.expectedVersion).toBe(current.version);
-      const updated = { ...current, ...payload, version: current.version + 1 };
+      const titleI18n = typeof payload.title === 'object' && payload.title ? payload.title : undefined;
+      const title = titleI18n ? (titleI18n.en || titleI18n.vi || current.title) : (payload.title ?? current.title);
+      const updated = { ...current, ...payload, title, titleI18n, version: current.version + 1 };
       banners = banners.map(banner => banner.id === current.id ? updated : banner);
       return route.fulfill({ json: updated });
     }
