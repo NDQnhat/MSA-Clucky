@@ -83,6 +83,36 @@ public class AuthService {
         return new AuthResponse(user.getId(), user.getRole(), user.getStoreId(), user.getEmail(), user.getFullName());
     }
 
+    @Transactional(readOnly = true)
+    public DriverAuthDto.DriverUser driverSession(Long userId) {
+        User user = userRepository.findById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHENTICATED));
+        requireSessionAllowed(user);
+        if (user.getRole() != Role.SHIPPER || user.getStoreId() == null || user.getStoreId() <= 0) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        return new DriverAuthDto.DriverUser(user.getId(), user.getRole(), user.getStoreId(),
+                user.getEmail(), user.getPhone(), user.getFullName(), user.getStatus());
+    }
+
+    @Transactional
+    public MessageResponse changeDriverPassword(Long userId, String currentPassword, String newPassword) {
+        User user = userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHENTICATED));
+        if (user.getRole() != Role.SHIPPER || !STATUS_ACTIVE.equals(user.getStatus())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        if (user.getPasswordHash() == null || !passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
+            throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
+        }
+        if (!validPassword(newPassword) || passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR);
+        }
+        user.setPasswordHash(passwordEncoder.encode(newPassword));
+        userRepository.saveAndFlush(user);
+        refreshTokenService.revokeAllForUser(user.getId());
+        return new MessageResponse("Đổi mật khẩu thành công. Vui lòng đăng nhập lại.");
+    }
+
     @Transactional
     public MessageResponse register(RegisterRequest request) {
         // Email can only be bound after signup by an authenticated email OTP.
@@ -548,6 +578,10 @@ public class AuthService {
     private static void requireSessionAllowed(User user) {
         if (!STATUS_ACTIVE.equals(user.getStatus())) throw new ApiException(ErrorCode.ACCOUNT_LOCKED);
         if (branchRole(user) && (!user.isCurrentBranchAccount() || !Boolean.TRUE.equals(user.getEmailVerified()))) {
+            throw new ApiException(ErrorCode.UNAUTHENTICATED);
+        }
+        if (user.getRole() == Role.SHIPPER
+                && (user.getStoreId() == null || user.getStoreId() <= 0 || !Boolean.TRUE.equals(user.getEmailVerified()))) {
             throw new ApiException(ErrorCode.UNAUTHENTICATED);
         }
         if (user.getRole() == Role.CUSTOMER

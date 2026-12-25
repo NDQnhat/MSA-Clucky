@@ -105,7 +105,7 @@ services:
     environment:
       <<: *local-env
       JAVA_TOOL_OPTIONS: "-Xms48m -Xmx160m -XX:MaxMetaspaceSize=144m -XX:ReservedCodeCacheSize=48m -Xss256k -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
-      SHIPPING_MOCK_ENABLED: "true"
+      SHIPPING_MOCK_ENABLED: "false"
     build:
       <<: *java-build
       args:

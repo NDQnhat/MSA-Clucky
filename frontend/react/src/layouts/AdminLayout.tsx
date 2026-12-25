@@ -24,6 +24,8 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   BankOutlined,
+  CarOutlined,
+  DollarOutlined,
 } from "@ant-design/icons";
 import { useAuth } from "../context/AuthContext";
 import { useOrders } from "../context/OrderContext";
@@ -44,6 +46,8 @@ const routeBreadcrumbMap: Record<string, string> = {
   "/admin/staff/orders": "admin:nav.shiftOrders",
   "/admin/reviews": "admin:nav.reviews",
   "/admin/users": "admin:nav.users",
+  "/admin/shippers": "shipping:drivers.title",
+  "/admin/cod-settlements": "shipping:cod.title",
   "/admin/customers": "admin:nav.customers",
   "/admin/email-logs": "admin:nav.emailLogs",
   "/admin/email-templates": "admin:emailTemplates.title",
@@ -81,6 +85,8 @@ export const AdminLayout: React.FC = () => {
   else if (pathname.includes("/staff/orders")) selectedKey = "staff-orders";
   else if (pathname.includes("/orders")) selectedKey = "orders";
   else if (pathname.includes("/users")) selectedKey = "users";
+  else if (pathname.includes("/shippers")) selectedKey = "shippers";
+  else if (pathname.includes("/cod-settlements")) selectedKey = "cod-settlements";
   else if (pathname.includes("/customers")) selectedKey = "customers";
   else if (pathname.includes("/email-logs")) selectedKey = "email-logs";
   else if (pathname.includes("/email-templates")) selectedKey = "email-templates";
@@ -101,6 +107,8 @@ export const AdminLayout: React.FC = () => {
       "stores",
       "inventory",
       "orders",
+      "shippers",
+      "cod-settlements",
       "users",
       "reviews",
       "reports",
@@ -119,12 +127,14 @@ export const AdminLayout: React.FC = () => {
       "stores",
       "inventory",
       "orders",
+      "shippers",
+      "cod-settlements",
       "users",
       "reviews",
       "reports",
       "transfers",
     ],
-    STAFF: ["inventory", "orders", "reviews"],
+    STAFF: ["inventory", "orders", "cod-settlements", "reviews"],
   };
 
   const navItems: MenuProps["items"] = [
@@ -181,6 +191,18 @@ export const AdminLayout: React.FC = () => {
       icon: <UserOutlined />,
       label: t("admin:breadcrumb.users"),
       onClick: () => navigate("/admin/users"),
+    },
+    {
+      key: "shippers",
+      icon: <CarOutlined />,
+      label: t("shipping:drivers.title"),
+      onClick: () => navigate("/admin/shippers"),
+    },
+    {
+      key: "cod-settlements",
+      icon: <DollarOutlined />,
+      label: t("shipping:cod.title"),
+      onClick: () => navigate("/admin/cod-settlements"),
     },
     {
       key: "reports",

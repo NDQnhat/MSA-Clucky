@@ -21,6 +21,21 @@ public final class AccessGuard {
         }
     }
 
+    public void requireShipperStore(Long resourceStoreId) {
+        CurrentActor actor = CurrentActor.require();
+        if (actor.role() != Role.SHIPPER || actor.storeId() == null
+                || resourceStoreId == null || !resourceStoreId.equals(actor.storeId())) {
+            throw new AccessDeniedException("Access denied");
+        }
+    }
+
+    public void requireAssignedShipper(Long assignedShipperId, Long resourceStoreId) {
+        requireShipperStore(resourceStoreId);
+        if (assignedShipperId == null || !assignedShipperId.equals(CurrentActor.require().userId())) {
+            throw new AccessDeniedException("Access denied");
+        }
+    }
+
     public Long effectiveStore(Long requestedStoreId) {
         CurrentActor actor = CurrentActor.require();
         if (actor.role() == Role.ADMIN) { return requestedStoreId; }

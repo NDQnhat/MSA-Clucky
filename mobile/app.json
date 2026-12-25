@@ -1,0 +1,58 @@
+{
+  "expo": {
+    "name": "Clucky Driver",
+    "slug": "clucky-driver",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#16100D"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.clucky.driver",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Clucky Driver cần quyền vị trí để gửi tọa độ giao hàng thực tế cho khách hàng và chi nhánh.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Clucky Driver cần quyền vị trí nền để tiếp tục cập nhật tiến độ giao hàng khi bạn mở bản đồ chỉ đường.",
+        "NSCameraUsageDescription": "Clucky Driver cần quyền camera để chụp ảnh minh chứng giao hàng (POD).",
+        "NSPhotoLibraryUsageDescription": "Clucky Driver cần quyền thư viện ảnh để tải ảnh minh chứng giao hàng."
+      }
+    },
+    "android": {
+      "package": "com.clucky.driver",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#16100D"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "CAMERA",
+        "READ_MEDIA_IMAGES"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Clucky Driver sử dụng định vị để cập nhật tiến độ giao hàng thực tế.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Clucky Driver cần camera để chụp ảnh minh chứng giao hàng."
+        }
+      ],
+      "expo-secure-store"
+    ]
+  }
+}

@@ -771,6 +771,37 @@ public class ReportProjectionService {
         return tracker.isPaymentConfirmed();
     }
 
+    @Transactional
+    public boolean handleCodRemitted(DomainEvent event) {
+        requireEnabled();
+        if (event == null || !"shipping.cod-remitted".equals(event.eventType())
+                || !"shipping-service".equals(event.sourceService())
+                || event.payload() == null || !event.payload().isObject()) {
+            throw new IllegalArgumentException("Invalid COD remittance event");
+        }
+        JsonNode payload = event.payload();
+        long orderId = positiveId(payload, "orderId");
+        String status = payload.path("reconciliationStatus").asText("RECONCILED").trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("RECONCILED", "DISCREPANCY").contains(status)) {
+            throw new IllegalArgumentException("Invalid COD reconciliation status");
+        }
+        var trackerOpt = trackerRepository.findByOrderId(orderId);
+        if (trackerOpt.isEmpty()) {
+            throw new IllegalStateException("Order tracker not initialized before COD remittance");
+        }
+        if (processedEventRepository.claim(event.eventId(), event.eventType(), orderId) == 0) {
+            return false;
+        }
+        var tracker = trackerOpt.get();
+        tracker.setReconciliationStatus(status);
+        if ("RECONCILED".equals(status)) {
+            tracker.setPaymentConfirmed(true);
+        }
+        tracker.setUpdatedAt(Instant.now());
+        trackerRepository.save(tracker);
+        return true;
+    }
+
     private BigDecimal nonNull(BigDecimal value) {
         return value != null ? value : BigDecimal.ZERO;
     }

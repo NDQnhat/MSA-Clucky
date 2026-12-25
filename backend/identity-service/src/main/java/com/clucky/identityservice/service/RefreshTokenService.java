@@ -83,7 +83,7 @@ public class RefreshTokenService {
             throw new ApiException(ErrorCode.TOKEN_REVOKED);
         }
         if (authSessions != null && (user.getRole() == Role.ADMIN || user.getRole() == Role.STORE_MANAGER
-                || user.getRole() == Role.STAFF) && (storedToken.getSessionId() == null
+                || user.getRole() == Role.STAFF || user.getRole() == Role.SHIPPER) && (storedToken.getSessionId() == null
                 || !authSessions.isActive(user.getId(), claims.sid()))) {
             // Existing internal refresh tokens lack an indexed sid: explicitly require re-login on cutover.
             throw new ApiException(ErrorCode.TOKEN_REVOKED);
@@ -116,6 +116,10 @@ public class RefreshTokenService {
 
         if ((user.getRole() == Role.STAFF || user.getRole() == Role.STORE_MANAGER)
                 && (!user.isCurrentBranchAccount() || !Boolean.TRUE.equals(user.getEmailVerified()))) {
+            throw new ApiException(ErrorCode.UNAUTHENTICATED);
+        }
+        if (user.getRole() == Role.SHIPPER
+                && (user.getStoreId() == null || user.getStoreId() <= 0 || !Boolean.TRUE.equals(user.getEmailVerified()))) {
             throw new ApiException(ErrorCode.UNAUTHENTICATED);
         }
 

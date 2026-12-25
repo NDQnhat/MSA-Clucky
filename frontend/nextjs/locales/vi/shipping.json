@@ -23,6 +23,10 @@
     "loadingRoute": "Đang tải tuyến đường giao hàng...",
     "deliveryFailed": "Giao hàng chưa thành công",
     "estimatedPosition": "Vị trí dự kiến trên lộ trình",
+    "liveGpsActive": "Định vị GPS trực tiếp từ tài xế",
+    "waitingGps": "Đang chờ tín hiệu GPS từ tài xế...",
+    "gpsStale": "Tín hiệu GPS đang tạm gián đoạn",
+    "proofImage": "Ảnh minh chứng giao hàng",
     "deliveryUnsuccessful": "Đơn giao hàng không thành công. Vui lòng liên hệ cửa hàng để được hỗ trợ."
   },
   "statuses": {

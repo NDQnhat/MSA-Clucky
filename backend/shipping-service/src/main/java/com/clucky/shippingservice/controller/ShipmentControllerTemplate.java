@@ -19,7 +19,7 @@ public class ShipmentControllerTemplate {
     }
 
     @GetMapping("/{orderId}")
-    @PreAuthorize("hasAnyRole('CUSTOMER','STAFF','STORE_MANAGER','ADMIN')")
+    @PreAuthorize("hasAnyRole('CUSTOMER','STAFF','STORE_MANAGER','ADMIN','SHIPPER')")
     public ShipmentResponse get(@PathVariable @Positive Long orderId) {
         return service.get(orderId);
     }

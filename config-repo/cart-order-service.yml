@@ -39,5 +39,7 @@ clucky:
     service-url: ${CATALOG_SERVICE_URL:http://catalog-store-service}
   shipping:
     service-url: ${SHIPPING_SERVICE_URL:http://shipping-service}
+    mock:
+      enabled: ${SHIPPING_MOCK_ENABLED:false}
   promotion:
     service-url: ${PROMOTION_SERVICE_URL:http://promotion-loyalty-service}

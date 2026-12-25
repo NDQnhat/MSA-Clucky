@@ -39,14 +39,21 @@ public class ShippingOrderProjection {
     @Transactional
     public void apply(DomainEvent event) {
         JsonNode payload = event.payload();
+        String source = payload.path("source").asText();
+        boolean isLive = "DRIVER_APP".equals(source) && !payload.path("simulationOnly").asBoolean(true);
+        boolean isSim = "SIMULATOR".equals(source) && payload.path("simulationOnly").asBoolean(false);
         if (!"shipping-service".equals(event.sourceService())
-                || !"SIMULATOR".equals(payload.path("source").asText())
-                || !payload.path("simulationOnly").asBoolean(false)
+                || (!isLive && !isSim)
                 || !payload.path("orderId").canConvertToLong()
                 || !payload.path("storeId").canConvertToLong()
                 || !payload.path("attemptNumber").canConvertToInt()
                 || payload.path("attemptNumber").asInt() < 1) {
-            throw new IllegalArgumentException("Invalid shipping simulation event");
+            throw new IllegalArgumentException("Invalid shipping event");
+        }
+
+        if (isLive) {
+            applyLive(event, payload);
+            return;
         }
 
         long orderId = payload.path("orderId").asLong();
@@ -158,6 +165,129 @@ public class ShippingOrderProjection {
             if ("BANK_TRANSFER".equals(order.getPaymentMethod()) && "PAID".equals(order.getPaymentStatus())) {
                 publisher.enqueueRefundWork(orderId);
             }
+        }
+    }
+
+    private void applyLive(DomainEvent event, JsonNode payload) {
+        long orderId = payload.path("orderId").asLong();
+        int attempt = payload.path("attemptNumber").asInt();
+        Long shipperId = payload.hasNonNull("shipperId") && payload.path("shipperId").canConvertToLong()
+                ? payload.path("shipperId").asLong() : null;
+        Order order = orders.lockById(orderId)
+                .orElseThrow(() -> new IllegalStateException("Shipping event arrived before its order"));
+        if (!"DELIVERY".equals(order.getType()) || !order.getStoreId().equals(payload.path("storeId").asLong())) {
+            throw new IllegalArgumentException("Shipping event order/store mismatch");
+        }
+
+        String resolution = payload.path("resolution").asText();
+        String phase = switch (event.eventType()) {
+            case "shipping.started" -> "SHIPPING";
+            case "shipping.delivered" -> "DELIVERED";
+            case "shipping.failed" -> "FAILED";
+            case "shipping.resolved" -> switch (resolution) {
+                case "RETURNED" -> "RETURNED";
+                case "CLOSED_UNDELIVERABLE" -> "CLOSED";
+                default -> throw new IllegalArgumentException("Unexpected shipping resolution");
+            };
+            default -> throw new IllegalArgumentException("Unexpected shipping event type");
+        };
+
+        int inserted = jdbc.update("""
+                INSERT INTO order_service.delivery_event_receipts(event_id, order_id, attempt_number, phase, source)
+                VALUES (?, ?, ?, ?, 'DRIVER_APP') ON CONFLICT (event_id) DO NOTHING
+                """, event.eventId(), orderId, attempt, phase);
+        if (inserted == 0) return;
+
+        String current = order.getStatus();
+        if ("CANCELLED".equals(current) || "COMPLETED".equals(current) || "DELIVERY_FAILED".equals(current)) return;
+
+        if ("RETURNED".equals(phase)) {
+            return;
+        }
+        if ("shipping.started".equals(event.eventType())) {
+            if ("READY".equals(current)) {
+                changeLive(order, "SHIPPING", "Tài xế đã nhận món và bắt đầu giao", shipperId, true);
+            } else if (!"SHIPPING".equals(current)) {
+                throw new IllegalStateException("Order is not ready for shipping");
+            }
+            return;
+        }
+        if ("shipping.failed".equals(event.eventType())) {
+            // Leave order in SHIPPING while branch staff handles return/retry/close.
+            if (!"SHIPPING".equals(current) && !"READY".equals(current)) {
+                throw new IllegalStateException("Order cannot receive shipping failure");
+            }
+            return;
+        }
+
+        if ("READY".equals(current)) {
+            changeLive(order, "SHIPPING", "Tài xế đã nhận món và bắt đầu giao", shipperId, true);
+            current = "SHIPPING";
+        }
+        if (!"SHIPPING".equals(current)) {
+            throw new IllegalStateException("Order not in shipping state");
+        }
+
+        if ("shipping.delivered".equals(event.eventType())) {
+            String proofUrl = payload.path("proofUrl").asText("");
+            if (!payload.path("proofRecorded").asBoolean(false) || proofUrl.isBlank()) {
+                throw new IllegalArgumentException("Live delivery requires proof of delivery URL");
+            }
+            boolean cod = "COD".equalsIgnoreCase(order.getPaymentMethod());
+            boolean noPayment = ("NO_PAYMENT".equals(order.getCollectionMethod())
+                    && order.getTotalAmount().signum() == 0) || order.getTotalAmount().signum() == 0;
+            String reconciliationStatus;
+            if (noPayment) {
+                if (!"COLLECTED".equals(order.getPaymentStatus())) {
+                    order.setPaymentStatus("COLLECTED");
+                }
+                reconciliationStatus = "NOT_REQUIRED";
+            } else if (cod && "PENDING".equalsIgnoreCase(order.getPaymentStatus())) {
+                if (!payload.hasNonNull("codCollectedAmount") || !payload.path("codCollectedAmount").isNumber()) {
+                    throw new IllegalArgumentException("COD collected amount missing");
+                }
+                java.math.BigDecimal collected = payload.path("codCollectedAmount").decimalValue();
+                if (collected.compareTo(order.getTotalAmount()) != 0) {
+                    throw new IllegalArgumentException("COD collected amount does not match order total");
+                }
+                order.setPaymentStatus("COLLECTED");
+                order.setCollectedCash(collected);
+                order.setMerchantPaymentStatus("COLLECTED_BY_RIDER");
+                reconciliationStatus = "PENDING_RECONCILIATION";
+            } else if ("PAID".equalsIgnoreCase(order.getPaymentStatus()) || "COLLECTED".equalsIgnoreCase(order.getPaymentStatus())) {
+                reconciliationStatus = "PAID".equalsIgnoreCase(order.getPaymentStatus()) ? "RECONCILED" : "PENDING_RECONCILIATION";
+            } else {
+                throw new IllegalStateException("Order payment status is not eligible for delivery completion");
+            }
+            changeLive(order, "COMPLETED", "Tài xế đã giao hàng thành công", shipperId, false);
+            publisher.publishLiveDeliveryCompleted(order, items.findByOrderIdOrderByIdAsc(orderId), reconciliationStatus, shipperId);
+        } else if ("shipping.resolved".equals(event.eventType())) {
+            changeLive(order, "DELIVERY_FAILED", "Đã đóng xử lý giao hàng thất bại", shipperId, true);
+            if (voucherRecovery != null) {
+                voucherRecovery.cancelled(orderId);
+            }
+            if ("BANK_TRANSFER".equals(order.getPaymentMethod()) && "PAID".equals(order.getPaymentStatus())) {
+                publisher.enqueueRefundWork(orderId);
+            }
+        }
+    }
+
+    private void changeLive(Order order, String target, String reason, Long shipperId, boolean publishStatusChange) {
+        String from = order.getStatus();
+        if (from.equals(target)) return;
+        order.setStatus(target);
+        orders.saveAndFlush(order);
+        OrderStatusHistory row = new OrderStatusHistory();
+        row.setOrderId(order.getId());
+        row.setFromStatus(from);
+        row.setToStatus(target);
+        row.setChangedBy(shipperId);
+        row.setChangedRole(shipperId != null ? "SHIPPER" : "SHIPPING_SERVICE");
+        row.setReason(reason);
+        row.setCreatedAt(Instant.now());
+        history.save(row);
+        if (publishStatusChange) {
+            publisher.publishOrderStatusChanged(order, items.findByOrderIdOrderByIdAsc(order.getId()), from);
         }
     }
 

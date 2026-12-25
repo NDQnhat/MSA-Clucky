@@ -2,6 +2,7 @@ package com.clucky.identityservice.service;
 
 import com.clucky.identityservice.dto.AdminUserResponse;
 import com.clucky.identityservice.dto.AdminCustomerData.*;
+import com.clucky.identityservice.dto.auth.DriverAuthDto;
 import com.clucky.identityservice.dto.Role;
 import com.clucky.identityservice.config.CurrentActor;
 import com.clucky.identityservice.entity.User;
@@ -17,7 +18,9 @@ import java.util.Objects;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +30,8 @@ public class AdminUserService {
     private final RefreshTokenService sessions;
     private final JdbcTemplate jdbc;
     private final IdentityAuditService audit;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PasswordEncoder passwordEncoder;
 
     public AdminUserService(UserRepository users, RefreshTokenService sessions, JdbcTemplate jdbc, IdentityAuditService audit) {
         this.users = users;
@@ -68,8 +73,8 @@ public class AdminUserService {
                 predicates.add(builder.equal(root.get("storeId"), actor.storeId()));
             }
             if (!admin) {
-                predicates.add(builder.equal(root.get("role"), Role.STAFF));
-                if (role != null && role != Role.STAFF) {
+                predicates.add(root.get("role").in(Role.STAFF, Role.SHIPPER));
+                if (role != null && role != Role.STAFF && role != Role.SHIPPER) {
                     predicates.add(builder.disjunction());
                 }
             }
@@ -192,6 +197,112 @@ public class AdminUserService {
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
         if (user.getRole() != Role.CUSTOMER) throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
         return new CustomerContact(user.getEmail(), user.getPhone());
+    }
+
+    @Transactional
+    public AdminUserResponse createShipper(DriverAuthDto.CreateShipperRequest request) {
+        CurrentActor actor = CurrentActor.require();
+        boolean admin = actor.role() == Role.ADMIN;
+        if (!admin && actor.role() != Role.STORE_MANAGER) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        Long targetStoreId = admin ? request.storeId() : actor.storeId();
+        if (targetStoreId == null || targetStoreId <= 0) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR);
+        }
+        if (request.fullName() == null || request.fullName().isBlank()
+                || request.email() == null || request.email().isBlank()
+                || request.password() == null
+                || !request.password().matches("^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d).{8,72}$")
+                || request.password().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR);
+        }
+        String email = AuthService.normalizeEmail(request.email());
+        String phone = PhoneNumbers.normalize(request.phone());
+        if (users.existsByEmail(email)) {
+            throw new ApiException(ErrorCode.EMAIL_EXISTS);
+        }
+        if (users.existsByPhone(phone) || users.findByPhone(PhoneNumbers.legacyVietnamese(phone)).isPresent()) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT, Map.of("phone", "ALREADY_EXISTS"));
+        }
+        User shipper = new User();
+        shipper.setEmail(email);
+        shipper.setPhone(phone);
+        shipper.setFullName(request.fullName().trim());
+        shipper.setPasswordHash(passwordEncoder.encode(request.password()));
+        shipper.setRole(Role.SHIPPER);
+        shipper.setStoreId(targetStoreId);
+        shipper.setStatus(AuthService.STATUS_ACTIVE);
+        shipper.setEmailVerified(true);
+        shipper.setPhoneVerified(false);
+        shipper.setCreatedAt(java.time.Instant.now());
+        shipper.setUpdatedAt(java.time.Instant.now());
+        try {
+            users.saveAndFlush(shipper);
+        } catch (DataIntegrityViolationException duplicate) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT);
+        }
+        audit.record(actor.userId(), actor.role().name(), targetStoreId, BranchAccountService.sessionId(),
+                "SHIPPER_CREATED", shipper.getId(), "Account",
+                Map.of("storeId", targetStoreId, "result", "SUCCESS"), null);
+        return toResponse(shipper);
+    }
+
+    @Transactional
+    public AdminUserResponse setShipperStatus(Long userId, DriverAuthDto.ShipperStatusRequest request) {
+        CurrentActor actor = CurrentActor.require();
+        boolean admin = actor.role() == Role.ADMIN;
+        if (!admin && actor.role() != Role.STORE_MANAGER) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        User user = users.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        if (user.getRole() != Role.SHIPPER) {
+            throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        if (!admin && !Objects.equals(actor.storeId(), user.getStoreId())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        String beforeStatus = user.getStatus();
+        String afterStatus = Boolean.TRUE.equals(request.locked())
+                ? AuthService.STATUS_LOCKED : AuthService.STATUS_ACTIVE;
+        if (!beforeStatus.equals(afterStatus)) {
+            user.setStatus(afterStatus);
+            users.saveAndFlush(user);
+            sessions.revokeAllForUser(userId);
+            audit.record(actor.userId(), actor.role().name(), user.getStoreId(), BranchAccountService.sessionId(),
+                    Boolean.TRUE.equals(request.locked()) ? "SHIPPER_LOCKED" : "SHIPPER_UNLOCKED", userId,
+                    "Account", Map.of("beforeStatus", beforeStatus, "afterStatus", afterStatus,
+                            "reason", request.reason() == null ? "" : request.reason().trim(), "result", "SUCCESS"), null);
+        }
+        return toResponse(user);
+    }
+
+    @Transactional
+    public void resetShipperPassword(Long userId, DriverAuthDto.ResetShipperPasswordRequest request) {
+        CurrentActor actor = CurrentActor.require();
+        boolean admin = actor.role() == Role.ADMIN;
+        if (!admin && actor.role() != Role.STORE_MANAGER) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        if (request.newPassword() == null
+                || !request.newPassword().matches("^(?=.*[a-z])(?=.*[A-Z])(?=.*\\d).{8,72}$")
+                || request.newPassword().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 72) {
+            throw new ApiException(ErrorCode.VALIDATION_ERROR);
+        }
+        User user = users.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
+        if (user.getRole() != Role.SHIPPER) {
+            throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND);
+        }
+        if (!admin && !Objects.equals(actor.storeId(), user.getStoreId())) {
+            throw new ApiException(ErrorCode.FORBIDDEN);
+        }
+        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        users.saveAndFlush(user);
+        sessions.revokeAllForUser(userId);
+        audit.record(actor.userId(), actor.role().name(), user.getStoreId(), BranchAccountService.sessionId(),
+                "SHIPPER_PASSWORD_RESET", userId, "Account", Map.of("result", "SUCCESS"), null);
     }
 
     private void requireAdmin() {

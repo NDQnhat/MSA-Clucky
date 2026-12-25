@@ -2,6 +2,7 @@ package com.clucky.identityservice.controller;
 
 import com.clucky.identityservice.dto.AdminUserResponse;
 import com.clucky.identityservice.dto.AdminCustomerData.*;
+import com.clucky.identityservice.dto.auth.DriverAuthDto;
 import com.clucky.identityservice.dto.Role;
 import com.clucky.identityservice.service.AdminUserService;
 import jakarta.validation.Valid;
@@ -92,6 +93,29 @@ public class AdminUserController {
     @PreAuthorize("hasRole('ADMIN')")
     public Customer unlockCustomer(@PathVariable("id") @Positive Long id, @Valid @RequestBody StatusChange request) {
         return service.setCustomerLocked(id, false, request);
+    }
+
+    @org.springframework.web.bind.annotation.PostMapping("/shippers")
+    @org.springframework.web.bind.annotation.ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    @PreAuthorize("hasAnyRole('ADMIN', 'STORE_MANAGER')")
+    public AdminUserResponse createShipper(@Valid @RequestBody DriverAuthDto.CreateShipperRequest request) {
+        return service.createShipper(request);
+    }
+
+    @PutMapping("/shippers/{id}/status")
+    @PreAuthorize("hasAnyRole('ADMIN', 'STORE_MANAGER')")
+    public AdminUserResponse setShipperStatus(
+            @PathVariable("id") @Positive Long id,
+            @Valid @RequestBody DriverAuthDto.ShipperStatusRequest request) {
+        return service.setShipperStatus(id, request);
+    }
+
+    @PutMapping("/shippers/{id}/reset-password")
+    @PreAuthorize("hasAnyRole('ADMIN', 'STORE_MANAGER')")
+    public void resetShipperPassword(
+            @PathVariable("id") @Positive Long id,
+            @Valid @RequestBody DriverAuthDto.ResetShipperPasswordRequest request) {
+        service.resetShipperPassword(id, request);
     }
 
     public record AssignStoreRequest(@NotNull @Positive Long storeId) {}

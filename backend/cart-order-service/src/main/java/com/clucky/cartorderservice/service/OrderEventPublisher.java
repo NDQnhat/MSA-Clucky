@@ -76,6 +76,18 @@ public class OrderEventPublisher {
         publish(settlementEligible ? TOPIC_ORDER_COMPLETED : TOPIC_ORDER_STATUS_CHANGED, order, payload);
     }
 
+    /** Real driver delivery completion: settles revenue (pending COD remittance if cash) and loyalty. */
+    public void publishLiveDeliveryCompleted(Order order, List<OrderItem> items, String reconciliationStatus, Long shipperId) {
+        ObjectNode payload = buildOrderPayload(order, items, "SHIPPING", null);
+        payload.put("fulfillmentSource", "DRIVER_APP");
+        payload.put("mockDelivery", false);
+        payload.put("simulationOnly", false);
+        payload.put("reconciliationStatus", reconciliationStatus);
+        if (shipperId != null) payload.put("shipperId", shipperId);
+        publish(TOPIC_ORDER_COMPLETED, order, payload);
+        auditOperation(order, "ORDER_COMPLETED");
+    }
+
     public void publishOrderCancelled(Order order, List<OrderItem> items, String reason) {
         publishOrderCancelled(order, items, reason, false, true);
     }

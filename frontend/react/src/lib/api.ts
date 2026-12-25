@@ -312,12 +312,15 @@ export type ShipmentSimulationTracking = {
   storeId?: number;
   status: string;
   phase?: string | null;
+  deliveryMode?: 'LIVE' | 'MOCK' | string | null;
   simulationMode?: string | null;
   version?: number;
   serverNow?: string;
   attemptNumber?: number;
   maxAttempts?: number;
   assignedAt?: string | null;
+  arrivedStoreAt?: string | null;
+  pickedUpAt?: string | null;
   riderArrivalDueAt?: string | null;
   deliveryStartedAt?: string | null;
   deliveryDueAt?: string | null;
@@ -325,48 +328,150 @@ export type ShipmentSimulationTracking = {
   failedAt?: string | null;
   returnedAt?: string | null;
   routeGeometry?: { type: 'LineString'; coordinates: [number, number][] } | null;
-  proof?: { kind?: string; capturedAt?: string; imageDataUrl?: string } | null;
+  routeIsFallback?: boolean;
+  proof?: { kind?: string; capturedAt?: string; imageDataUrl?: string; imageUrl?: string; distanceMeters?: number | null } | null;
   failureCode?: string | null;
   failureNote?: string | null;
   resolution?: string | null;
   customerName?: string | null;
   phone?: string | null;
   address?: string | null;
+  storeLocation?: { lat: number; lng: number } | null;
+  customerLocation?: { lat: number; lng: number } | null;
+  driver?: {
+    userId: number;
+    storeId: number;
+    fullName: string;
+    phone?: string | null;
+    vehicleType?: string | null;
+    vehiclePlate?: string | null;
+  } | null;
+  currentLocation?: {
+    lat: number;
+    lng: number;
+    heading?: number | null;
+    speedMps?: number | null;
+    accuracyM?: number | null;
+    updatedAt?: string;
+    stale?: boolean;
+  } | null;
+  codSettlement?: CodSettlementItem | null;
   codAmount?: number | null;
+  fee?: number | null;
   advanceAmount?: number | null;
   paymentMethod?: string | null;
   simulatedCollectionConfirmed?: boolean;
   originalPaymentStatus?: string | null;
   merchantPaymentStatus?: string | null;
+  customerCollectionStatus?: string | null;
 };
+
+export interface DriverProfileItem {
+  userId: number;
+  storeId: number;
+  fullName: string;
+  phone?: string | null;
+  vehicleType?: string | null;
+  vehiclePlate?: string | null;
+  onlineStatus: 'OFFLINE' | 'AVAILABLE' | 'BUSY' | string;
+  maxConcurrentOrders: number;
+  activeOrderCount: number;
+  lastSeenAt?: string | null;
+  currentLocation?: {
+    lat: number;
+    lng: number;
+    heading?: number | null;
+    updatedAt?: string;
+    stale?: boolean;
+  } | null;
+}
+
+export interface CodSettlementItem {
+  id: number;
+  orderId: number;
+  shipmentId: number;
+  storeId: number;
+  shipperId: number;
+  shipperName: string;
+  expectedAmount: number;
+  collectedAmount: number;
+  remittedAmount?: number | null;
+  varianceAmount?: number | null;
+  status: 'COLLECTED_BY_RIDER' | 'REMITTED_TO_STORE' | 'DISCREPANCY' | string;
+  note?: string | null;
+  collectedAt: string;
+  remittedAt?: string | null;
+  verifiedBy?: number | null;
+}
+
+export interface CodSettlementSummary {
+  totalPendingAmount: number;
+  totalRemittedAmount: number;
+  pendingCount: number;
+  items: CodSettlementItem[];
+}
 
 function simulationOperationKey(): string {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
-    : `mock-shipping-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    : `shipping-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-type ShipmentAttemptMutation = { note?: string; attemptNumber: number; version: number };
+type ShipmentAttemptMutation = { note?: string; attemptNumber?: number; version?: number };
 
-export const shipmentSimulationApi = {
+export const liveShippingApi = {
   tracking: (orderId: string | number, signal?: AbortSignal) =>
     api.get<ShipmentSimulationTracking>(`/api/shipping/shipments/${orderId}/tracking`, { signal }).then(r => r.data),
+  assign: (orderId: string | number, payload: { shipperId: number; version?: number }) =>
+    api.post(`/api/shipping/shipments/${orderId}/assign`, payload, {
+      headers: { 'Idempotency-Key': simulationOperationKey() },
+    }).then(r => r.data),
+  returnToStore: (orderId: string | number, payload: ShipmentAttemptMutation) =>
+    api.post<ShipmentSimulationTracking>(`/api/shipping/shipments/${orderId}/return`, payload, {
+      headers: { 'Idempotency-Key': simulationOperationKey() },
+    }).then(r => r.data),
+  retry: (orderId: string | number, payload: ShipmentAttemptMutation) =>
+    api.post<ShipmentSimulationTracking>(`/api/shipping/shipments/${orderId}/retry`, payload, {
+      headers: { 'Idempotency-Key': simulationOperationKey() },
+    }).then(r => r.data),
+  close: (orderId: string | number, payload: ShipmentAttemptMutation) =>
+    api.post<ShipmentSimulationTracking>(`/api/shipping/shipments/${orderId}/close`, payload, {
+      headers: { 'Idempotency-Key': simulationOperationKey() },
+    }).then(r => r.data),
+  branchDrivers: (storeId?: number) =>
+    api.get<{ storeId: number | null; drivers: DriverProfileItem[] }>('/api/shipping/drivers/branch', {
+      params: storeId ? { storeId } : undefined,
+    }).then(r => r.data),
+  codSettlements: (params?: { storeId?: number; status?: string }) =>
+    api.get<CodSettlementSummary>('/api/shipping/cod-settlements', { params }).then(r => r.data),
+  remitCod: (orderId: string | number, payload: { remittedAmount: number; note?: string }) =>
+    api.post<CodSettlementItem>(`/api/shipping/cod-settlements/${orderId}/remit`, payload, {
+      headers: { 'Idempotency-Key': simulationOperationKey() },
+    }).then(r => r.data),
+};
+
+export const shipperAdminApi = {
+  list: (params?: { storeId?: number; keyword?: string }) =>
+    api.get<Array<{ id: number; fullName: string; email: string; phone?: string | null; role: string; storeId: number; status: string }>>('/api/users', {
+      params: { role: 'SHIPPER', ...params, size: 200 },
+    }).then(r => r.data),
+  create: (payload: { fullName: string; email: string; phone: string; password: string; storeId?: number }) =>
+    api.post('/api/users/shippers', payload).then(r => r.data),
+  setStatus: (id: number, payload: { locked: boolean; reason?: string }) =>
+    api.put(`/api/users/shippers/${id}/status`, payload).then(r => r.data),
+  resetPassword: (id: number, newPassword: string) =>
+    api.put(`/api/users/shippers/${id}/reset-password`, { newPassword }).then(r => r.data),
+};
+
+export const shipmentSimulationApi = {
+  tracking: liveShippingApi.tracking,
   fail: (orderId: string | number, payload: { reasonCode: string; note?: string; attemptNumber: number; version: number }) =>
     api.post<ShipmentSimulationTracking>(`/api/shipping/shipments/${orderId}/simulation/fail`, payload, {
       headers: { 'Idempotency-Key': simulationOperationKey() },
     }).then(r => r.data),
-  returnToStore: (orderId: string | number, payload: ShipmentAttemptMutation) =>
-    api.post<ShipmentSimulationTracking>(`/api/shipping/shipments/${orderId}/simulation/return`, payload, {
-      headers: { 'Idempotency-Key': simulationOperationKey() },
-    }).then(r => r.data),
-  retry: (orderId: string | number, payload: ShipmentAttemptMutation) =>
-    api.post<ShipmentSimulationTracking>(`/api/shipping/shipments/${orderId}/simulation/retry`, payload, {
-      headers: { 'Idempotency-Key': simulationOperationKey() },
-    }).then(r => r.data),
-  close: (orderId: string | number, payload: ShipmentAttemptMutation) =>
-    api.post<ShipmentSimulationTracking>(`/api/shipping/shipments/${orderId}/simulation/close`, payload, {
-      headers: { 'Idempotency-Key': simulationOperationKey() },
-    }).then(r => r.data),
+  returnToStore: liveShippingApi.returnToStore,
+  retry: liveShippingApi.retry,
+  close: liveShippingApi.close,
 };
 
 export interface CounterOrderItemPayload {

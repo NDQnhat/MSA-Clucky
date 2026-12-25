@@ -7,7 +7,6 @@ import com.clucky.shippingservice.service.MockDeliveryEngine.TrackingResponse;
 import jakarta.validation.constraints.Positive;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -22,12 +21,6 @@ public class MockDeliveryController {
     private final MockDeliveryEngine engine;
 
     public MockDeliveryController(MockDeliveryEngine engine) { this.engine = engine; }
-
-    @GetMapping("/tracking")
-    @PreAuthorize("hasAnyRole('CUSTOMER','STAFF','STORE_MANAGER','ADMIN')")
-    public TrackingResponse tracking(@PathVariable @Positive long orderId) {
-        return engine.tracking(orderId);
-    }
 
     @PostMapping("/simulation/fail")
     @PreAuthorize("hasAnyRole('STAFF','STORE_MANAGER','ADMIN')")

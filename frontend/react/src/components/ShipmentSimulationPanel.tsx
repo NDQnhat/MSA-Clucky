@@ -1,29 +1,23 @@
 import i18n from "../i18n/index.ts";
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Input, Modal, Select, Space, Tag } from 'antd';
+import { Alert, Button, Input, InputNumber, Modal, Select, Space, Tag } from 'antd';
 import mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { useAuth } from '../context/AuthContext';
 import { message } from './feedback';
-import { getErrorMessage, shipmentSimulationApi, type ShipmentSimulationTracking } from '../lib/api';
+import {
+  getErrorMessage,
+  liveShippingApi,
+  shipperAdminApi,
+  type ShipmentSimulationTracking,
+} from '../lib/api';
 import styles from './shipment-simulation.module.css';
 
-function reasons() {
-  return [
-  { value: 'CUSTOMER_UNREACHABLE', label: i18n.t("shipping:ui.unableToContactTheCustomer") },
-  { value: 'CUSTOMER_ABSENT', label: i18n.t("shipping:ui.customerIsNotAtTheDeliveryAddress") },
-  { value: 'WRONG_ADDRESS', label: i18n.t("shipping:ui.incorrectOrIncompleteAddress") },
-  { value: 'ACCESS_BLOCKED', label: i18n.t("shipping:ui.deliveryAreaCannotBeAccessed") },
-  { value: 'CUSTOMER_REFUSED', label: i18n.t("shipping:ui.customerRefusedTheDelivery") },
-  { value: 'DAMAGED_ITEMS', label: i18n.t("shipping:ui.foodWasDamagedOrSpilled") },
-  { value: 'RIDER_INCIDENT', label: i18n.t("shipping:ui.riderOrVehicleIncident") },
-  { value: 'OTHER', label: i18n.t("shipping:ui.otherReason") },
-  ];
-}
-
-type Action = 'fail' | 'return' | 'retry' | 'close';
+type Action = 'assign' | 'return' | 'retry' | 'close' | 'remit';
 type Point = [number, number];
+
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8080').replace(/\/+$/, '');
 
 function validRoute(data?: ShipmentSimulationTracking | null): Point[] {
   const geo = data?.routeGeometry;
@@ -36,66 +30,74 @@ function validRoute(data?: ShipmentSimulationTracking | null): Point[] {
   return points.length >= 2 ? points : [];
 }
 
-function distance(a: Point, b: Point) {
-  const lat1 = a[1] * Math.PI / 180;
-  const lat2 = b[1] * Math.PI / 180;
-  const dy = lat2 - lat1;
-  const dx = (b[0] - a[0]) * Math.PI / 180;
-  const h = Math.sin(dy / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dx / 2) ** 2;
-  return 12742000 * Math.asin(Math.min(1, Math.sqrt(h)));
+function vnd(v?: number | null) {
+  return `${Math.round(Number(v ?? 0)).toLocaleString('vi-VN')}đ`;
 }
 
-function positionOnRoute(points: Point[], progress: number): Point {
-  const lengths = points.slice(1).map((point, idx) => distance(points[idx], point));
-  const total = lengths.reduce((sum, length) => sum + length, 0);
-  if (progress <= 0 || total <= 0) return points[0];
-  if (progress >= 1) return points[points.length - 1];
-  let remaining = progress * total;
-  for (let idx = 0; idx < lengths.length; idx++) {
-    if (remaining <= lengths[idx]) {
-      const segmentProgress = lengths[idx] > 0 ? remaining / lengths[idx] : 0;
-      return [
-        points[idx][0] + (points[idx + 1][0] - points[idx][0]) * segmentProgress,
-        points[idx][1] + (points[idx + 1][1] - points[idx][1]) * segmentProgress,
-      ];
+async function subscribeAdminSse(
+  url: string,
+  signal: AbortSignal,
+  onEvent: (event: string, data: string) => void,
+) {
+  const res = await fetch(url, {
+    method: 'GET',
+    credentials: 'include',
+    headers: {
+      Accept: 'text/event-stream',
+      'X-Clucky-Client': 'admin',
+    },
+    signal,
+  });
+  if (!res.ok || !res.body) throw new Error('SSE unavailable');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let eventName = 'message';
+  let dataLines: string[] = [];
+  while (!signal.aborted) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl = buffer.indexOf('\n');
+    while (nl >= 0) {
+      const line = buffer.slice(0, nl).replace(/\r$/, '');
+      buffer = buffer.slice(nl + 1);
+      if (line.startsWith(':')) {
+        // heartbeat
+      } else if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      } else if (line === '') {
+        if (dataLines.length > 0) {
+          onEvent(eventName, dataLines.join('\n'));
+          dataLines = [];
+        }
+        eventName = 'message';
+      }
+      nl = buffer.indexOf('\n');
     }
-    remaining -= lengths[idx];
   }
-  return points[points.length - 1];
 }
 
-function effectiveNow(tracking: ShipmentSimulationTracking, serverOffset: number) {
-  // Once an attempt is FAILED, retain the marker at the server-recorded failure time.
-  if (tracking.status === 'FAILED' && tracking.failedAt) return Date.parse(tracking.failedAt);
-  if (tracking.status === 'DELIVERED') return Date.parse(tracking.deliveryDueAt || tracking.completedAt || '');
-  return Date.now() + serverOffset;
-}
-
-function deliveryProgress(tracking: ShipmentSimulationTracking, serverOffset: number) {
-  const start = Date.parse(tracking.deliveryStartedAt || '');
-  const due = Date.parse(tracking.deliveryDueAt || '');
-  if (!Number.isFinite(start) || !Number.isFinite(due) || due <= start) return 0;
-  return Math.max(0, Math.min(1, (effectiveNow(tracking, serverOffset) - start) / (due - start)));
-}
-
-function ShipmentRouteMap({ tracking, serverOffset }: { tracking: ShipmentSimulationTracking; serverOffset: number }) {
-  const { i18n: currentLocale } = useTranslation();
+function ShipmentRouteMap({ tracking }: { tracking: ShipmentSimulationTracking }) {
   const holder = useRef<HTMLDivElement>(null);
-  const clockOffsetRef = useRef(serverOffset);
-  clockOffsetRef.current = serverOffset;
+  const driverMarkerRef = useRef<mapboxgl.Marker | null>(null);
   const routeKey = JSON.stringify(tracking.routeGeometry || null);
-  // Derive route points only when the route geometry changes, not on every
-  // shipment status poll. Keep animation state live through the tracking ref.
   const points = useMemo(() => validRoute({ routeGeometry: JSON.parse(routeKey) } as ShipmentSimulationTracking), [routeKey]);
-  const trackingRef = useRef(tracking);
-  trackingRef.current = tracking;
   const [error, setError] = useState('');
   const token = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN || '';
+  const live = tracking.currentLocation;
 
   useEffect(() => {
-    if (!holder.current || points.length < 2) return;
-    if (!token.startsWith('pk.')) { setError(i18n.t("shipping:ui.mapboxIsNotConfiguredForTheStaffApp")); return; }
-    if (!mapboxgl.supported()) { setError(i18n.t("shipping:ui.thisBrowserDoesNotSupportMapboxMaps")); return; }
+    if (!holder.current) return;
+    if (!token.startsWith('pk.')) { setError(i18n.t('shipping:ui.mapboxIsNotConfiguredForTheStaffApp')); return; }
+    if (!mapboxgl.supported()) { setError(i18n.t('shipping:ui.thisBrowserDoesNotSupportMapboxMaps')); return; }
+
+    const anchor: Point = points[0]
+      ?? (tracking.storeLocation ? [tracking.storeLocation.lng, tracking.storeLocation.lat] : null)
+      ?? (live ? [live.lng, live.lat] : null)
+      ?? (tracking.customerLocation ? [tracking.customerLocation.lng, tracking.customerLocation.lat] : [106.7009, 10.7769]);
 
     let map: mapboxgl.Map;
     try {
@@ -103,70 +105,69 @@ function ShipmentRouteMap({ tracking, serverOffset }: { tracking: ShipmentSimula
         container: holder.current,
         accessToken: token,
         style: 'mapbox://styles/mapbox/streets-v12',
-        center: points[0],
+        center: anchor,
         zoom: 13,
         attributionControl: false,
       });
     } catch {
-      setError(i18n.t("shipping:ui.unableToInitializeTheMapboxMap"));
+      setError(i18n.t('shipping:ui.unableToInitializeTheMapboxMap'));
       return;
     }
 
     map.addControl(new mapboxgl.AttributionControl({ compact: true }), 'bottom-right');
-    const bounds = points.reduce((acc, point) => acc.extend(point), new mapboxgl.LngLatBounds(points[0], points[0]));
     map.on('load', () => {
-      map.addSource('delivery-route', {
-        type: 'geojson',
-        data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: points } },
-      });
-      map.addLayer({ id: 'delivery-route-line', type: 'line', source: 'delivery-route', paint: { 'line-color': '#8f1216', 'line-width': 5, 'line-opacity': 0.85 } });
-      map.fitBounds(bounds, { padding: 45, maxZoom: 16, duration: 0 });
+      const bounds = new mapboxgl.LngLatBounds();
+      let hasBounds = false;
+      if (points.length >= 2) {
+        map.addSource('delivery-route', {
+          type: 'geojson',
+          data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: points } },
+        });
+        map.addLayer({ id: 'delivery-route-line', type: 'line', source: 'delivery-route', paint: { 'line-color': '#8f1216', 'line-width': 5, 'line-opacity': 0.85 } });
+        points.forEach(p => { bounds.extend(p); hasBounds = true; });
+      }
+      const startPt: Point | null = tracking.storeLocation ? [tracking.storeLocation.lng, tracking.storeLocation.lat] : (points[0] ?? null);
+      const endPt: Point | null = tracking.customerLocation ? [tracking.customerLocation.lng, tracking.customerLocation.lat] : (points.length >= 2 ? points[points.length - 1] : null);
+      if (startPt) {
+        new mapboxgl.Marker({ color: '#1e7a46', scale: 0.7 }).setLngLat(startPt).addTo(map);
+        bounds.extend(startPt); hasBounds = true;
+      }
+      if (endPt) {
+        new mapboxgl.Marker({ color: '#c9a227', scale: 0.75 }).setLngLat(endPt).addTo(map);
+        bounds.extend(endPt); hasBounds = true;
+      }
+      const markerEl = document.createElement('div');
+      markerEl.className = styles.riderMarker;
+      markerEl.textContent = '🛵';
+      const initialPos: Point = live ? [live.lng, live.lat] : anchor;
+      driverMarkerRef.current = new mapboxgl.Marker({ element: markerEl }).setLngLat(initialPos).addTo(map);
+      if (live) { bounds.extend([live.lng, live.lat]); hasBounds = true; }
+      if (hasBounds) map.fitBounds(bounds, { padding: 45, maxZoom: 16, duration: 0 });
       setError('');
     });
-    map.on('error', () => setError(i18n.t("shipping:ui.mapboxCouldNotLoadItsBaseMapShippingServiceStillStoresTheDeliveryRoute")));
-
-    const markerElement = document.createElement('div');
-    markerElement.className = styles.riderMarker;
-    markerElement.textContent = '🛵';
-    markerElement.title = i18n.t("shipping:ui.simulatedDeliveryRider");
-    const marker = new mapboxgl.Marker({ element: markerElement }).setLngLat(points[0]).addTo(map);
-    const startMarker = new mapboxgl.Marker({ color: '#1e7a46', scale: 0.65 }).setLngLat(points[0]).addTo(map);
-    const endMarker = new mapboxgl.Marker({ color: '#8f1216', scale: 0.7 }).setLngLat(points[points.length - 1]).addTo(map);
-    let frame = 0;
-    const animate = () => {
-      marker.setLngLat(positionOnRoute(points, deliveryProgress(trackingRef.current, clockOffsetRef.current)));
-      frame = window.requestAnimationFrame(animate);
-    };
-    animate();
+    map.on('error', () => setError(i18n.t('shipping:ui.mapboxCouldNotLoadItsBaseMapShippingServiceStillStoresTheDeliveryRoute')));
     return () => {
-      window.cancelAnimationFrame(frame);
-      marker.remove(); startMarker.remove(); endMarker.remove(); map.remove();
+      driverMarkerRef.current = null;
+      map.remove();
     };
-  }, [points, token, currentLocale.language, tracking.attemptNumber]);
+  // Rebuild only when route/endpoints change
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeKey, token]);
 
-  if (points.length < 2) return <Alert type="warning" showIcon message={i18n.t("shipping:ui.noValidMapboxRouteConnectsTheStoreToTheCustomerCheckTheCoordinatesAndDelivery")} />;
-  return <div className={styles.mapWrap}>
-    <div ref={holder} className={styles.map} aria-label={i18n.t("shipping:ui.simulatedDeliveryRouteMapFromTheStoreToTheCustomer")} role="region" />
-    {error && <Alert type="warning" showIcon message={error} />}
-  </div>;
-}
+  useEffect(() => {
+    if (driverMarkerRef.current && live && Number.isFinite(live.lat) && Number.isFinite(live.lng)) {
+      driverMarkerRef.current.setLngLat([live.lng, live.lat]);
+    }
+  }, [live]);
 
-function statusText(tracking: ShipmentSimulationTracking, now: number) {
-  if (tracking.status === 'DELIVERED') return i18n.t("shipping:ui.deliveredSuccessfullySimulation");
-  if (tracking.status === 'FAILED') return tracking.resolution === 'CLOSED_UNDELIVERABLE' ? i18n.t("shipping:ui.closedDeliveryUnsuccessful") : i18n.t("shipping:ui.deliveryFailedActionNeeded");
-  if (tracking.phase === 'ARRIVED_PENDING_PROOF') return i18n.t("shipping:ui.arrivedConfirmingDelivery");
-  if (tracking.status === 'SHIPPING' && tracking.deliveryDueAt && now >= Date.parse(tracking.deliveryDueAt)) {
-    return i18n.t("shipping:ui.arrivedAwaitingConfirmationFromShippingService");
-  }
-  if (tracking.status === 'SHIPPING' || tracking.phase === 'SHIPPING') return i18n.t("shipping:ui.simulatedRiderIsDeliveringTheOrder");
-  if (tracking.phase === 'WAITING_RIDER' || tracking.status === 'ASSIGNED') {
-    const arrival = Date.parse(tracking.riderArrivalDueAt || '') || (Date.parse(tracking.assignedAt || '') + 5000);
-    return i18n.t("shipping:ui.waitingForRiderSeconds", {
-      seconds: Number.isFinite(arrival) ? Math.max(0, Math.ceil((arrival - now) / 1000)) : '—',
-    });
-  }
-  if (tracking.status === 'CREATED') return i18n.t("shipping:ui.preparingShipmentDetails");
-  return tracking.phase || tracking.status;
+  const hasData = points.length >= 2 || Boolean(live) || Boolean(tracking.storeLocation) || Boolean(tracking.customerLocation);
+  if (!hasData) return <Alert type="info" showIcon message="Đang chờ tài xế nhận đơn và chia sẻ tọa độ GPS." />;
+  return (
+    <div className={styles.mapWrap}>
+      <div ref={holder} className={styles.map} aria-label="Bản đồ theo dõi giao hàng trực tiếp" role="region" />
+      {error && <Alert type="warning" showIcon message={error} />}
+    </div>
+  );
 }
 
 export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: string | number; onChanged?: () => void }) {
@@ -177,130 +178,243 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [action, setAction] = useState<Action | null>(null);
-  const [reasonCode, setReasonCode] = useState<string | undefined>();
   const [note, setNote] = useState('');
+  const [shipperId, setShipperId] = useState<number | undefined>();
+  const [shippers, setShippers] = useState<Array<{ id: number; fullName: string; phone?: string | null }>>([]);
+  const [remittedAmount, setRemittedAmount] = useState<number>(0);
   const [busy, setBusy] = useState(false);
-  const [clockTick, setClockTick] = useState(Date.now());
-  const [serverOffset, setServerOffset] = useState(0);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    const response = await shipmentSimulationApi.tracking(orderId, signal);
+    const response = await liveShippingApi.tracking(orderId, signal);
     if (signal?.aborted) return;
     setTracking(response);
-    setServerOffset(response.serverNow && Number.isFinite(Date.parse(response.serverNow)) ? Date.parse(response.serverNow) - Date.now() : 0);
     setError('');
     return response;
   }, [orderId]);
 
   useEffect(() => {
     const controller = new AbortController();
+    let pollTimer: number | undefined;
+    let loaded = false;
     setLoading(true); setTracking(null); setError('');
-    void refresh(controller.signal)
-      .catch(e => { if (!controller.signal.aborted) setError(getErrorMessage(e)); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    const poll = window.setInterval(() => {
-      if (controller.signal.aborted || document.hidden) return;
-      void refresh(controller.signal).catch(() => { /* Keep last synchronized state on a transient failure. */ });
-    }, 2000);
-    const clock = window.setInterval(() => setClockTick(Date.now()), 200);
-    return () => { controller.abort(); window.clearInterval(poll); window.clearInterval(clock); };
-  }, [refresh]);
 
-  const now = clockTick + serverOffset;
-  const progress = tracking ? deliveryProgress(tracking, serverOffset) : 0;
-  const due = Date.parse(tracking?.deliveryDueAt || '');
-  const activeDelivery = tracking?.status === 'SHIPPING' && tracking.deliveryStartedAt && Number.isFinite(due) && now < due;
-  const failed = tracking?.status === 'FAILED';
-  const returned = Boolean(tracking?.returnedAt) || tracking?.phase === 'RETURNED' || tracking?.resolution === 'RETURNED';
-  const closed = tracking?.resolution === 'CLOSED_UNDELIVERABLE' || tracking?.phase === 'CLOSED_UNDELIVERABLE';
-  const cod = tracking?.paymentMethod === 'COD';
+    const startPolling = () => {
+      if (controller.signal.aborted) return;
+      pollTimer = window.setTimeout(async () => {
+        if (!document.hidden && !controller.signal.aborted) {
+          await refresh(controller.signal).catch(() => {});
+        }
+        startPolling();
+      }, 3000);
+    };
 
-  const begin = (next: Action) => { setReasonCode(undefined); setNote(''); setAction(next); };
-  const submit = async () => {
-    if (!tracking || !action || busy || (action === 'fail' && (!reasonCode || (reasonCode === 'OTHER' && !note.trim()))) || (action === 'close' && !note.trim())) return;
-    const attemptNumber = tracking.attemptNumber;
-    const version = tracking.version;
-    if (attemptNumber == null || version == null) {
-      message.error(i18n.t("shipping:ui.shipmentVersionIsMissingReloadTheShipmentBeforeTakingAction"));
-      await refresh().catch(() => {});
-      return;
+    (async () => {
+      try {
+        const initial = await refresh(controller.signal);
+        if (controller.signal.aborted) return;
+        loaded = Boolean(initial);
+        setLoading(false);
+        if (!initial || initial.deliveryMode === 'MOCK') {
+          startPolling();
+          return;
+        }
+        await subscribeAdminSse(
+          `${API_BASE}/api/shipping/shipments/${orderId}/tracking/stream`,
+          controller.signal,
+          (eventName, raw) => {
+            if (controller.signal.aborted) return;
+            try {
+              const payload = JSON.parse(raw);
+              if (eventName === 'snapshot') {
+                setTracking(payload as ShipmentSimulationTracking);
+              } else if (eventName === 'location' && payload.location) {
+                setTracking(prev => prev ? { ...prev, currentLocation: payload.location, serverNow: payload.serverNow ?? prev.serverNow } : prev);
+              } else if (eventName === 'status') {
+                void refresh(controller.signal).catch(() => {});
+                onChanged?.();
+              }
+            } catch {
+              // ignore malformed SSE chunk
+            }
+          },
+        );
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        setLoading(false);
+        if (!loaded) setError(getErrorMessage(e));
+        startPolling();
+      }
+    })();
+
+    return () => {
+      controller.abort();
+      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderId, refresh]);
+
+  const openAction = async (next: Action) => {
+    setNote('');
+    setShipperId(undefined);
+    if (next === 'assign' && tracking?.storeId) {
+      const list = await shipperAdminApi.list({ storeId: tracking.storeId }).catch(() => []);
+      setShippers(list.filter(s => s.status === 'ACTIVE'));
     }
-    const mutation = { note: note.trim() || undefined, attemptNumber, version };
-    setBusy(true);
-    try {
-      const updated = action === 'fail'
-        ? await shipmentSimulationApi.fail(orderId, { reasonCode: reasonCode!, ...mutation })
-        : action === 'return'
-          ? await shipmentSimulationApi.returnToStore(orderId, mutation)
-          : action === 'retry'
-            ? await shipmentSimulationApi.retry(orderId, mutation)
-            : await shipmentSimulationApi.close(orderId, { ...mutation, note: note.trim() });
-      if (updated?.status) setTracking(updated);
-      setAction(null);
-      message.success(i18n.t("shipping:ui.shipmentSimulationUpdated"));
-      await refresh();
-      onChanged?.();
-    } catch (e: unknown) {
-      message.error(getErrorMessage(e));
-      await refresh().catch(() => {});
-    } finally { setBusy(false); }
+    if (next === 'remit' && tracking?.codSettlement) {
+      setRemittedAmount(Number(tracking.codSettlement.expectedAmount));
+    }
+    setAction(next);
   };
 
-  return <section className={styles.panel} aria-label={i18n.t("shipping:ui.shipmentSimulation")}>
-    <div className={styles.titleRow}><h3>{i18n.t("shipping:ui.trackDelivery")}</h3><Tag color="orange">{i18n.t("shipping:ui.simulationNoThirdPartyRider")}</Tag></div>
-    {loading && !tracking && <p>{i18n.t("shipping:ui.loadingShipmentDetailsFromShippingService")}</p>}
-    {error && <Alert type="warning" showIcon message={i18n.t("shipping:ui.unableToLoadShipment")} description={error} action={<Button size="small" onClick={() => void refresh().catch(e => setError(getErrorMessage(e)))}>{i18n.t("shipping:ui.retry")}</Button>} />}
-    {tracking && <>
-      <div className={styles.status} role="status"><strong>{statusText(tracking, now)}</strong><span>{i18n.t("shipping:ui.deliveryAttempt")}{tracking.attemptNumber || 1} · {tracking.phase || tracking.status}</span></div>
-      {tracking.deliveryStartedAt && <div className={styles.progressRow}>
-        <div className={styles.progressTrack}><div className={styles.progressFill} style={{ width: `${Math.round(progress * 100)}%` }} /></div>
-        <span>{Math.round(progress * 100)}% · {tracking.status === 'SHIPPING' && Number.isFinite(due) ? i18n.t("shipping:ui.secondsRemaining", { seconds: Math.max(0, Math.ceil((due - now) / 1000)) }) : tracking.status === 'FAILED' ? i18n.t("shipping:ui.stopped") : i18n.t("shipping:ui.arrived")}</span>
-      </div>}
-      <ShipmentRouteMap tracking={tracking} serverOffset={serverOffset} />
-      {validRoute(tracking).length < 2 && <Button size="small" onClick={() => void refresh().catch(e => setError(getErrorMessage(e)))}>{i18n.t("shipping:ui.reloadRouteData")}</Button>}
-      <div className={styles.details}>
-        <p><strong>{i18n.t("shipping:ui.recipient")}</strong> {tracking.customerName || i18n.t("shipping:ui.nameUnavailable")} {tracking.phone && <a href={`tel:${tracking.phone}`}>{tracking.phone}</a>}</p>
-        <p><strong>{i18n.t("shipping:ui.address")}</strong> {tracking.address || i18n.t("shipping:ui.deliveryAddressMissing")}</p>
-        <p><strong>{i18n.t("shipping:ui.payment")}</strong> {tracking.merchantPaymentStatus === 'NO_PAYMENT'
-          ? i18n.t('business:counterPayment.noPaymentShip')
-          : cod
-          ? tracking.merchantPaymentStatus === 'PAID_SIMULATED'
-            ? i18n.t("shipping:ui.theRiderHasPaidTheStoreSimulationTheCustomerPaysCodToTheRiderUponDelivery")
-            : tracking.merchantPaymentStatus === 'ADVANCE_RETURNED'
-              ? i18n.t("shipping:ui.riderAdvanceReturnedSimulation")
-              : i18n.t("shipping:ui.codCustomerPaysTheRiderUponDeliveryOutsideThePlatform")
-          : tracking.paymentMethod === 'BANK_TRANSFER'
-            ? i18n.t("shipping:ui.customerPrepaidByQrCodeTheRiderOnlyDeliversTheOrder")
-            : i18n.t("shipping:ui.paymentMethodNeedsVerification", { method: tracking.paymentMethod || i18n.t("shipping:ui.unknown") })}</p>
-        {tracking.status === 'FAILED' && <p><strong>{i18n.t("shipping:ui.reason")}</strong> {reasons().find(item => item.value === tracking.failureCode)?.label || tracking.failureCode || i18n.t("shipping:ui.unknown2")} {tracking.failureNote && `· ${tracking.failureNote}`}</p>}
-        {returned && <p>{i18n.t("shipping:ui.theItemsWereConfirmedReturnedToTheStoreSimulation")}</p>}
+  const submit = async () => {
+    if (!tracking || !action || busy) return;
+    if (action === 'assign' && !shipperId) return;
+    if (action === 'close' && !note.trim()) return;
+    setBusy(true);
+    try {
+      if (action === 'assign') {
+        await liveShippingApi.assign(orderId, { shipperId: shipperId!, version: tracking.version });
+      } else if (action === 'return') {
+        await liveShippingApi.returnToStore(orderId, { note: note.trim() || undefined, version: tracking.version, attemptNumber: tracking.attemptNumber });
+      } else if (action === 'retry') {
+        await liveShippingApi.retry(orderId, { note: note.trim() || undefined, version: tracking.version, attemptNumber: tracking.attemptNumber });
+      } else if (action === 'close') {
+        await liveShippingApi.close(orderId, { note: note.trim(), version: tracking.version, attemptNumber: tracking.attemptNumber });
+      } else if (action === 'remit') {
+        await liveShippingApi.remitCod(orderId, { remittedAmount, note: note.trim() || undefined });
+      }
+      setAction(null);
+      message.success('Đã cập nhật giao hàng.');
+      await refresh();
+      onChanged?.();
+    } catch (e) {
+      message.error(getErrorMessage(e));
+      await refresh().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isLive = tracking?.deliveryMode !== 'MOCK';
+  const failed = tracking?.status === 'FAILED';
+  const returned = Boolean(tracking?.returnedAt) || tracking?.phase === 'RETURNED' || tracking?.resolution === 'RETURNED';
+  const closed = tracking?.resolution === 'CLOSED_UNDELIVERABLE' || tracking?.phase === 'CLOSED';
+  const proofUrl = tracking?.proof?.imageUrl || tracking?.proof?.imageDataUrl;
+  const codPendingRemit = tracking?.codSettlement?.status === 'COLLECTED_BY_RIDER';
+
+  return (
+    <section className={styles.panel} aria-label="Theo dõi giao hàng">
+      <div className={styles.titleRow}>
+        <h3>{i18n.t('shipping:ui.trackDelivery')}</h3>
+        <Tag color={isLive ? 'green' : 'orange'}>
+          {isLive ? 'LIVE GPS · Tài xế chi nhánh' : 'Dữ liệu lịch sử mô phỏng'}
+        </Tag>
       </div>
-      {tracking.proof?.imageDataUrl && <figure className={styles.proof}><img src={tracking.proof.imageDataUrl} alt={i18n.t("shipping:ui.systemGeneratedSimulatedProofOfDelivery")} /><figcaption>{i18n.t("shipping:ui.simulationProof")} {tracking.proof.capturedAt ? new Date(tracking.proof.capturedAt).toLocaleString('vi-VN') : ''}</figcaption></figure>}
-      {activeDelivery && <Button danger block onClick={() => begin('fail')}>{i18n.t("shipping:ui.simulateDeliveryFailureInTransit")}</Button>}
-      {failed && !closed && <Space wrap className={styles.actions}>
-        {!returned && <Button onClick={() => begin('return')}>{i18n.t("shipping:ui.confirmItemsReturnedToStoreSimulation")}</Button>}
-        {manager && returned && (tracking.attemptNumber ?? 1) < (tracking.maxAttempts ?? 2) && (
-          <Button type="primary" onClick={() => begin('retry')}>{i18n.t("shipping:ui.createAnotherDeliveryAttemptSimulation")}</Button>
+      {loading && !tracking && <p>{i18n.t('shipping:ui.loadingShipmentDetailsFromShippingService')}</p>}
+      {error && (
+        <Alert
+          type="warning"
+          showIcon
+          message={i18n.t('shipping:ui.unableToLoadShipment')}
+          description={error}
+          action={<Button size="small" onClick={() => void refresh().catch(e => setError(getErrorMessage(e)))}>{i18n.t('shipping:ui.retry')}</Button>}
+        />
+      )}
+      {tracking && (
+        <>
+          <div className={styles.status} role="status">
+            <strong>{tracking.status} {tracking.phase && tracking.phase !== tracking.status ? `· ${tracking.phase}` : ''}</strong>
+            <span>Lần giao #{tracking.attemptNumber || 0}</span>
+          </div>
+          <ShipmentRouteMap tracking={tracking} />
+          <div className={styles.details}>
+            <p><strong>{i18n.t('shipping:ui.recipient')}</strong> {tracking.customerName || '—'} {tracking.phone && <a href={`tel:${tracking.phone}`}>{tracking.phone}</a>}</p>
+            <p><strong>{i18n.t('shipping:ui.address')}</strong> {tracking.address || '—'}</p>
+            {tracking.driver && (
+              <p><strong>Tài xế:</strong> {tracking.driver.fullName} {tracking.driver.vehiclePlate ? `· ${tracking.driver.vehiclePlate}` : ''} {tracking.driver.phone && <a href={`tel:${tracking.driver.phone}`}>{tracking.driver.phone}</a>}</p>
+            )}
+            {isLive && ['ASSIGNED', 'PICKED_UP', 'SHIPPING'].includes(tracking.status) && (
+              <p><strong>GPS:</strong> {tracking.currentLocation ? (tracking.currentLocation.stale ? 'Tín hiệu tạm trễ' : `Đang trực tiếp (${tracking.currentLocation.lat.toFixed(5)}, ${tracking.currentLocation.lng.toFixed(5)})`) : 'Chưa nhận tín hiệu GPS từ app tài xế'}</p>
+            )}
+            <p><strong>COD:</strong> {tracking.codAmount && tracking.codAmount > 0 ? vnd(tracking.codAmount) : 'Đã thanh toán trước'}</p>
+            {tracking.codSettlement && (
+              <p><strong>Đối soát COD:</strong> <Tag color={tracking.codSettlement.status === 'REMITTED_TO_STORE' ? 'success' : tracking.codSettlement.status === 'DISCREPANCY' ? 'error' : 'warning'}>{tracking.codSettlement.status}</Tag> (đã thu {vnd(tracking.codSettlement.collectedAmount)})</p>
+            )}
+            {failed && (
+              <p><strong>{i18n.t('shipping:ui.reason')}</strong> {tracking.failureCode || '—'} {tracking.failureNote && `· ${tracking.failureNote}`}</p>
+            )}
+          </div>
+          {proofUrl && (
+            <figure className={styles.proof}>
+              <img src={proofUrl} alt="Ảnh minh chứng giao hàng" />
+              <figcaption>{isLive ? 'Ảnh POD thực tế · ' : 'Minh chứng lịch sử · '}{tracking.proof?.capturedAt ? new Date(tracking.proof.capturedAt).toLocaleString('vi-VN') : ''}</figcaption>
+            </figure>
+          )}
+          {isLive && (
+            <Space wrap className={styles.actions}>
+              {manager && tracking.status === 'CREATED' && (
+                <Button type="primary" onClick={() => void openAction('assign')}>Gán tài xế chi nhánh</Button>
+              )}
+              {codPendingRemit && (
+                <Button type="primary" onClick={() => void openAction('remit')}>Xác nhận tài xế đã nộp tiền COD</Button>
+              )}
+              {failed && !closed && !returned && (
+                <Button onClick={() => void openAction('return')}>Xác nhận hàng đã hoàn về quán</Button>
+              )}
+              {manager && failed && !closed && returned && (tracking.attemptNumber ?? 1) < (tracking.maxAttempts ?? 3) && (
+                <Button type="primary" onClick={() => void openAction('retry')}>Phát lại cho tài xế nhận đơn</Button>
+              )}
+              {manager && failed && !closed && returned && (
+                <Button danger onClick={() => void openAction('close')}>Đóng xử lý — giao không thành công</Button>
+              )}
+            </Space>
+          )}
+        </>
+      )}
+
+      <Modal
+        title={
+          action === 'assign' ? 'Gán tài xế chi nhánh'
+            : action === 'remit' ? 'Xác nhận tài xế nộp tiền COD'
+              : action === 'return' ? 'Xác nhận hàng hoàn về quán'
+                : action === 'retry' ? 'Mở lại lần giao mới'
+                  : 'Đóng xử lý giao thất bại'
+        }
+        open={Boolean(action)}
+        onCancel={() => { if (!busy) setAction(null); }}
+        onOk={() => void submit()}
+        confirmLoading={busy}
+        okButtonProps={{
+          disabled: (action === 'assign' && !shipperId) || (action === 'close' && !note.trim()),
+          danger: action === 'close',
+        }}
+        destroyOnHidden
+      >
+        {action === 'assign' && (
+          <Select
+            style={{ width: '100%' }}
+            placeholder="Chọn tài xế đang hoạt động của chi nhánh"
+            value={shipperId}
+            onChange={setShipperId}
+            options={shippers.map(s => ({ value: s.id, label: `${s.fullName}${s.phone ? ` (${s.phone})` : ''}` }))}
+          />
         )}
-        {manager && returned && <Button danger onClick={() => begin('close')}>{i18n.t("shipping:ui.closeCaseDeliveryUnsuccessful")}</Button>}
-        {!manager && returned && <Tag>{i18n.t("shipping:ui.awaitAManagerSDecisionToRetryOrCloseThisDelivery")}</Tag>}
-      </Space>}
-    </>}
-    <Modal
-      title={action === 'fail' ? i18n.t("shipping:ui.confirmFailedDelivery") : action === 'return' ? i18n.t("shipping:ui.confirmItemsReturnedToStore") : action === 'retry' ? i18n.t("shipping:ui.createAnotherDeliveryAttempt") : i18n.t("shipping:ui.closeUnsuccessfulDeliveryCase")}
-      open={Boolean(action)}
-      onCancel={() => { if (!busy) setAction(null); }}
-      onOk={() => void submit()}
-      confirmLoading={busy}
-      okButtonProps={{ disabled: (action === 'fail' && (!reasonCode || (reasonCode === 'OTHER' && !note.trim()))) || (action === 'close' && !note.trim()), danger: action === 'fail' || action === 'close' }}
-      okText={i18n.t("shipping:ui.confirmSimulation")}
-      cancelText={i18n.t("shipping:ui.back")}
-      destroyOnHidden
-    >
-      <p>{i18n.t("shipping:ui.thisActionWillBeSavedInShippingServiceForTheCurrentDeliveryAttempt")}</p>
-      {action === 'fail' && <Select options={reasons()} value={reasonCode} onChange={setReasonCode} placeholder={i18n.t("shipping:ui.selectARequiredReason")} style={{ width: '100%', marginBottom: 12 }} />}
-      <Input.TextArea value={note} onChange={e => setNote(e.target.value)} maxLength={1000} rows={3} placeholder={action === 'close' || reasonCode === 'OTHER' ? i18n.t("shipping:ui.noteRequired") : i18n.t("shipping:ui.noteOptional")} />
-      {action === 'close' && tracking?.paymentMethod !== 'COD' && <Alert type="warning" showIcon message={i18n.t("shipping:ui.prepaidOrderClosingAFailedDeliveryDoesNotRefundThePaymentFollowTheFinanceRefund")} style={{ marginTop: 12 }} />}
-    </Modal>
-  </section>;
+        {action === 'remit' && tracking?.codSettlement && (
+          <div style={{ marginBottom: 12 }}>
+            <p>Số tiền phải thu: <strong>{vnd(tracking.codSettlement.expectedAmount)}</strong></p>
+            <InputNumber min={0} value={remittedAmount} onChange={v => setRemittedAmount(Number(v ?? 0))} style={{ width: '100%' }} />
+          </div>
+        )}
+        {action !== 'assign' && (
+          <Input.TextArea
+            value={note}
+            onChange={e => setNote(e.target.value)}
+            maxLength={1000}
+            rows={3}
+            placeholder={action === 'close' ? 'Ghi chú bắt buộc' : 'Ghi chú (tùy chọn)'}
+          />
+        )}
+      </Modal>
+    </section>
+  );
 }

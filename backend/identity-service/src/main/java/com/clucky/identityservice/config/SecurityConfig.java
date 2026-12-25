@@ -97,7 +97,8 @@ public class SecurityConfig {
                             "/api/auth/verify-otp",
                             "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/forgot-password",
                             "/api/auth/reset-password", "/api/auth/google", "/api/auth/google/complete",
-                            "/api/auth/branch/challenge", "/api/auth/branch/finish").permitAll();
+                            "/api/auth/branch/challenge", "/api/auth/branch/finish",
+                            "/api/auth/driver/login", "/api/auth/driver/refresh", "/api/auth/driver/logout").permitAll();
                     auth.requestMatchers(HttpMethod.PUT, "/api/auth/internal/branch-accounts/{storeId}").permitAll();
                     auth.requestMatchers(HttpMethod.GET, "/api/auth/internal/branch-accounts/{storeId}").permitAll();
                     auth.requestMatchers(HttpMethod.GET, "/api/auth/internal/customers/{customerId}/notification-contact").permitAll();

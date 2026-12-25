@@ -41,7 +41,12 @@ public class AuthSessionService {
     }
 
     private static boolean managed(Role role) {
-        return role == Role.ADMIN || role == Role.STORE_MANAGER || role == Role.STAFF;
+        return role == Role.ADMIN || role == Role.STORE_MANAGER || role == Role.STAFF || role == Role.SHIPPER;
+    }
+
+    private static String clientName(Role role) {
+        if (role == Role.SHIPPER) return "driver";
+        return managed(role) ? "admin" : "customer";
     }
 
     private int limit(long userId) {
@@ -75,7 +80,7 @@ public class AuthSessionService {
         jdbc.update("INSERT INTO identity_service.auth_sessions "
                         + "(session_id,user_id,client,role_at_login,store_id_at_login,user_agent,ip_address,refresh_expires_at) "
                         + "VALUES (?,?,?,?,?,?,?,?)",
-                sid, user.getId(), managed(user.getRole()) ? "admin" : "customer",
+                sid, user.getId(), clientName(user.getRole()),
                 user.getRole().name(), user.getStoreId(), safeAgent, safeIpAddress, Timestamp.from(expiry));
     }
 
@@ -154,10 +159,11 @@ public class AuthSessionService {
         User target = (lock ? users.findByIdForUpdate(targetId) : users.findById(targetId))
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
         if (targetId == actor.userId()) return target;
-        if (caller.getRole() == Role.ADMIN && (target.getRole() == Role.STORE_MANAGER || target.getRole() == Role.STAFF)
+        if (caller.getRole() == Role.ADMIN && (target.getRole() == Role.STORE_MANAGER || target.getRole() == Role.STAFF || target.getRole() == Role.SHIPPER)
                 && target.getStoreId() != null) return target;
-        if (caller.getRole() == Role.STORE_MANAGER && target.getRole() == Role.STAFF
-                && Objects.equals(target.getStoreId(), caller.getStoreId()) && target.isCurrentBranchAccount()) {
+        if (caller.getRole() == Role.STORE_MANAGER && Objects.equals(target.getStoreId(), caller.getStoreId())
+                && ((target.getRole() == Role.STAFF && target.isCurrentBranchAccount())
+                    || target.getRole() == Role.SHIPPER)) {
             return target;
         }
         throw new ApiException(ErrorCode.FORBIDDEN);

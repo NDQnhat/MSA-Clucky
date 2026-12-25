@@ -30,6 +30,8 @@ public class ShipmentServiceTemplate {
     private final AccessGuard access;
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
+    @org.springframework.beans.factory.annotation.Value("${clucky.shipping.mock.enabled:false}")
+    private boolean mockEnabled = false;
 
     public ShipmentServiceTemplate(ShipmentRepository repository, AccessGuard access, JdbcTemplate jdbc, ObjectMapper mapper) {
         this.repository = repository;
@@ -44,6 +46,7 @@ public class ShipmentServiceTemplate {
         var shipment = repository.findByOrderId(orderId)
                 .orElseThrow(() -> new ApiException(ErrorCode.RESOURCE_NOT_FOUND));
         if (actor.role() == Role.CUSTOMER) access.requireOwner(shipment.getCustomerId());
+        else if (actor.role() == Role.SHIPPER) access.requireAssignedShipper(shipment.getShipperId(), shipment.getStoreId());
         else access.requireStore(shipment.getStoreId());
         return DomainMapper.toResponse(shipment);
     }
@@ -71,11 +74,11 @@ public class ShipmentServiceTemplate {
         }
         if (!known.isEmpty() || "PICKUP".equals(order.type())) return;
         var shipmentIds = jdbc.queryForList("INSERT INTO shipping_service.shipments(order_id,customer_id,store_id,source_event_id,"
-                + "customer_name,phone,address,fee,cod_amount,latitude,longitude,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,'CREATED') "
+                + "customer_name,phone,address,fee,cod_amount,latitude,longitude,status,delivery_mode) VALUES (?,?,?,?,?,?,?,?,?,?,?,'CREATED',?) "
                 + "ON CONFLICT(order_id) DO NOTHING RETURNING id", Long.class,
                 order.orderId(), order.customerId(), order.storeId(), event.eventId(), order.receiverName(), order.receiverPhone(),
                 order.address(), order.fee(), "COD".equals(order.paymentMethod()) ? order.total() : BigDecimal.ZERO,
-                order.latitude(), order.longitude());
+                order.latitude(), order.longitude(), mockEnabled ? "MOCK" : "LIVE");
         if (shipmentIds.isEmpty()) throw new IllegalArgumentException("Existing shipment requires reconciliation");
         jdbc.update("INSERT INTO shipping_service.shipment_status_history(shipment_id,status,note) VALUES (?,'CREATED','ORDER_CREATED')",
                 shipmentIds.getFirst());

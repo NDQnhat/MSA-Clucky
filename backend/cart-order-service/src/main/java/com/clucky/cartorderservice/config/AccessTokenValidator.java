@@ -29,7 +29,7 @@ public final class AccessTokenValidator implements OAuth2TokenValidator<Jwt> {
                 Role.valueOf(role);
             }
             Object store = token.getClaim("storeId");
-            boolean needsStore = "STAFF".equals(role) || "STORE_MANAGER".equals(role);
+            boolean needsStore = "STAFF".equals(role) || "STORE_MANAGER".equals(role) || "SHIPPER".equals(role);
             if (Long.parseLong(token.getSubject()) <= 0 || token.getExpiresAt() == null
                     || token.getAudience() == null || !token.getAudience().contains(audience)
                     || (needsStore && store == null)

@@ -81,7 +81,8 @@ public class SecurityConfig {
                         .pathMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/resend-otp", "/api/auth/verify-otp",
                                 "/api/auth/login", "/api/auth/refresh", "/api/auth/logout", "/api/auth/forgot-password",
                                 "/api/auth/reset-password", "/api/auth/google", "/api/auth/google/complete",
-                                "/api/auth/branch/challenge", "/api/auth/branch/finish").permitAll()
+                                "/api/auth/branch/challenge", "/api/auth/branch/finish",
+                                "/api/auth/driver/login", "/api/auth/driver/refresh", "/api/auth/driver/logout").permitAll()
                         .pathMatchers(HttpMethod.POST, "/api/cart/merge").authenticated()
                         .pathMatchers(HttpMethod.GET, "/api/cart").permitAll()
                         .pathMatchers(HttpMethod.POST, "/api/cart/items").permitAll()

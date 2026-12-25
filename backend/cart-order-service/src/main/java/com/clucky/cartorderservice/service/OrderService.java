@@ -71,8 +71,8 @@ public class OrderService {
     private final Random random = new SecureRandom();
     @org.springframework.beans.factory.annotation.Value("${payment.session-ttl:15m}")
     private Duration paymentSessionTtl = Duration.ofMinutes(15);
-    @org.springframework.beans.factory.annotation.Value("${clucky.shipping.mock.enabled:true}")
-    private boolean shippingMockEnabled = true;
+    @org.springframework.beans.factory.annotation.Value("${clucky.shipping.mock.enabled:false}")
+    private boolean shippingMockEnabled = false;
 
     /** Server and POS use the same identity for a counter draft; points are excluded. */
     private String counterDraftHash(CreateCounterOrderRequest request, long storeId) {
@@ -1305,12 +1305,18 @@ public class OrderService {
         String current = order.getStatus().toUpperCase();
         String target = request.status().trim().toUpperCase();
         CurrentActor actor = CurrentActor.require();
-        boolean manualDeliveryAllowed = !shippingMockEnabled
-                && Set.of(Role.STORE_MANAGER, Role.ADMIN).contains(actor.role());
-        if ("DELIVERY".equalsIgnoreCase(order.getType()) && Set.of("SHIPPING", "COMPLETED", "DELIVERY_FAILED").contains(target)
+        boolean manualDeliveryAllowed = false;
+        if ("DELIVERY".equalsIgnoreCase(order.getType()) && Set.of("SHIPPING", "COMPLETED").contains(target)) {
+            throw new ApiException(ErrorCode.RESOURCE_CONFLICT,
+                    "Đơn giao hàng do tài xế xác nhận qua ứng dụng Clucky Driver, không cập nhật hoàn tất thủ công.");
+        }
+        manualDeliveryAllowed = !shippingMockEnabled
+                && Set.of(Role.STORE_MANAGER, Role.ADMIN).contains(actor.role())
+                && "DELIVERY_FAILED".equals(target);
+        if ("DELIVERY".equalsIgnoreCase(order.getType()) && "DELIVERY_FAILED".equals(target)
                 && !manualDeliveryAllowed) {
             throw new ApiException(ErrorCode.RESOURCE_CONFLICT,
-                    "Đơn giao hàng do hệ thống vận chuyển mô phỏng cập nhật, không thể kết thúc thủ công.");
+                    "Chỉ quản lý chi nhánh hoặc quy trình giao hàng mới có thể đóng đơn giao thất bại.");
         }
         if ("CANCELLED".equals(target)) {
             cancellationReason(order, request.note());

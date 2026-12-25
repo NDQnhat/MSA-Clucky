@@ -26,22 +26,35 @@ public class BrowserSessionConfig {
             "/api/auth/login", "/api/auth/refresh", "/api/auth/logout",
             "/api/auth/forgot-password", "/api/auth/reset-password",
             "/api/auth/google", "/api/auth/google/complete",
-            "/api/auth/branch/challenge", "/api/auth/branch/finish");
+            "/api/auth/branch/challenge", "/api/auth/branch/finish",
+            "/api/auth/driver/login", "/api/auth/driver/refresh", "/api/auth/driver/logout");
+    private static final Set<String> DRIVER_MOBILE_AUTH_PATHS = Set.of(
+            "/api/auth/driver/login", "/api/auth/driver/refresh", "/api/auth/driver/logout");
+    private static final Set<String> DRIVER_MOBILE_PROTECTED_PATHS = Set.of(
+            "/api/auth/driver/session", "/api/auth/driver/change-password");
     private final List<String> customerOrigins;
     private final List<String> adminOrigins;
+    private final List<String> driverOrigins;
     private final TrustedProxyResolver trustedProxies;
 
     public BrowserSessionConfig(List<String> customerOrigins, List<String> adminOrigins) {
-        this(customerOrigins, adminOrigins, TrustedProxyResolver.DEFAULT_CIDRS);
+        this(customerOrigins, adminOrigins, List.of(), TrustedProxyResolver.DEFAULT_CIDRS);
+    }
+
+    public BrowserSessionConfig(List<String> customerOrigins, List<String> adminOrigins, List<String> trustedProxyCidrs) {
+        this(customerOrigins, adminOrigins, List.of(), trustedProxyCidrs);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public BrowserSessionConfig(
             @Value("${clucky.auth.customer-origins}") List<String> customerOrigins,
             @Value("${clucky.auth.admin-origins}") List<String> adminOrigins,
+            @Value("${clucky.auth.driver-origins:}") List<String> driverOrigins,
             @Value("${clucky.security.trusted-proxy-cidrs:127.0.0.1/32,::1/128}") List<String> trustedProxyCidrs) {
         this.customerOrigins = customerOrigins.stream().map(BrowserSessionConfig::normalizeOrigin).toList();
         this.adminOrigins = adminOrigins.stream().map(BrowserSessionConfig::normalizeOrigin).toList();
+        this.driverOrigins = driverOrigins == null ? List.of()
+                : driverOrigins.stream().filter(s -> s != null && !s.isBlank()).map(BrowserSessionConfig::normalizeOrigin).toList();
         List<String> parsedCidrs = trustedProxyCidrs.stream()
                 .flatMap(entry -> java.util.Arrays.stream(entry.split(",")))
                 .map(String::trim)
@@ -56,6 +69,7 @@ public class BrowserSessionConfig {
         CorsConfiguration cors = new CorsConfiguration();
         customerOrigins.forEach(cors::addAllowedOrigin);
         adminOrigins.forEach(cors::addAllowedOrigin);
+        driverOrigins.forEach(cors::addAllowedOrigin);
         cors.setAllowCredentials(true);
         cors.setAllowedMethods(List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         cors.setAllowedHeaders(List.of("Content-Type", "Authorization", "Accept-Language",
@@ -89,13 +103,17 @@ public class BrowserSessionConfig {
                     && !SAFE_METHODS.contains(request.getMethod().name());
             boolean publicAuthMutation = "POST".equals(request.getMethod().name())
                     && PUBLIC_AUTH_POST_PATHS.contains(path);
-            boolean cookieMutation = !SAFE_METHODS.contains(request.getMethod().name())
-                    && request.getCookies().keySet().stream().anyMatch(name -> name.startsWith("clucky_"));
+            boolean hasCluckyCookie = request.getCookies().keySet().stream().anyMatch(name -> name.startsWith("clucky_"));
+            boolean isDriverMobilePublicAuth = DRIVER_MOBILE_AUTH_PATHS.contains(path) && client == null && !hasCluckyCookie;
+            boolean isDriverMobileProtectedAuth = DRIVER_MOBILE_PROTECTED_PATHS.contains(path) && client == null && !hasCluckyCookie;
+            boolean cookieMutation = !SAFE_METHODS.contains(request.getMethod().name()) && hasCluckyCookie;
             String origin = request.getHeaders().getOrigin();
             if (origin == null) origin = refererOrigin(request.getHeaders().getFirst(HttpHeaders.REFERER));
             boolean invalidClient = client != null && !Set.of("customer", "admin").contains(client);
-            boolean invalidOrigin = origin == null || !(admin ? adminOrigins : customerOrigins).contains(normalizeOrigin(origin));
-            if (invalidClient || ((authMutation || cookieMutation || (client != null && origin != null))
+            boolean originAllowed = (admin ? adminOrigins : customerOrigins).contains(normalizeOrigin(origin == null ? "" : origin));
+            boolean invalidOrigin = origin == null || !originAllowed;
+            if (invalidClient || (!isDriverMobilePublicAuth && !isDriverMobileProtectedAuth
+                    && (authMutation || cookieMutation || (client != null && origin != null))
                     && invalidOrigin)) {
                 exchange.getAttributes().put(CorrelationIdFilter.ERROR_CODE, "FORBIDDEN");
                 exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
@@ -116,7 +134,7 @@ public class BrowserSessionConfig {
                 // from configured trusted proxy CIDRs).
                 headers.remove("X-Clucky-Client-IP");
                 if (clientIp != null && !clientIp.isBlank()) headers.set("X-Clucky-Client-IP", clientIp);
-                if (authMutation || client != null) headers.remove(HttpHeaders.AUTHORIZATION);
+                if ((authMutation && !isDriverMobileProtectedAuth) || client != null) headers.remove(HttpHeaders.AUTHORIZATION);
                 boolean publicReadOnlyCustomerPath = !admin
                         && ((request.getMethod() == org.springframework.http.HttpMethod.GET
                             && (path.equals("/api/stores") || path.matches("/api/stores/\\d+")

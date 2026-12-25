@@ -169,7 +169,8 @@ public class KafkaConfig {
         if (partitions < 1 || replicas < 1) { throw new IllegalArgumentException("Invalid topic settings"); }
         NewTopic[] topics = List.of("order.created", "order.status-changed", "order.completed", "order.cancelled",
                 "payment.confirmed", "payment.received", "order.payment-resolved", "payment.failed", "promotion.approved", "audit.recorded",
-                "shipping.started", "shipping.delivered", "shipping.failed", "shipping.resolved").stream()
+                "shipping.started", "shipping.delivered", "shipping.failed", "shipping.resolved",
+                "shipping.cod-remitted").stream()
                 .flatMap(name -> java.util.stream.Stream.of(name, name + ".DLT"))
                 .map(name -> TopicBuilder.name(name).partitions(partitions).replicas(replicas).build())
                 .toArray(NewTopic[]::new);

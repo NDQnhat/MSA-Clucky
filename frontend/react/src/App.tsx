@@ -29,6 +29,8 @@ import { CustomersPage } from "./pages/Customers";
 import { EmailLogsPage } from "./pages/EmailLogs";
 import AuditLogPage from "./pages/AuditLog";
 import { LegalContentPage } from "./pages/Legal/LegalContentPage";
+import { ShippersPage } from "./pages/Shippers/ShippersPage";
+import { CodSettlementsPage } from "./pages/Shippers/CodSettlementsPage";
 
 import { OrderProvider } from "./context/OrderContext";
 import { PageLoadingProvider } from "./components/ui-loader/page-loading";
@@ -215,6 +217,26 @@ export const App: React.FC = () => {
                           allowedRoles={["ADMIN", "STORE_MANAGER"]}
                         >
                           <BranchAccountsPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="shippers"
+                      element={
+                        <ProtectedRoute
+                          allowedRoles={["ADMIN", "STORE_MANAGER"]}
+                        >
+                          <ShippersPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="cod-settlements"
+                      element={
+                        <ProtectedRoute
+                          allowedRoles={["ADMIN", "STORE_MANAGER", "STAFF"]}
+                        >
+                          <CodSettlementsPage />
                         </ProtectedRoute>
                       }
                     />

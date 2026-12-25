@@ -23,6 +23,10 @@
     "loadingRoute": "Loading delivery route...",
     "deliveryFailed": "Delivery was unsuccessful",
     "estimatedPosition": "Estimated position along the route",
+    "liveGpsActive": "Live GPS location from driver",
+    "waitingGps": "Waiting for driver GPS signal...",
+    "gpsStale": "Driver GPS signal temporarily delayed",
+    "proofImage": "Proof of delivery photo",
     "deliveryUnsuccessful": "Delivery was unsuccessful. Please contact the store for assistance."
   },
   "statuses": {
