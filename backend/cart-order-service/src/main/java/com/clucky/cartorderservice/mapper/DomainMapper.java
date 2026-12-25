@@ -39,7 +39,7 @@ public final class DomainMapper {
                 entity.getPointsAmount(),
                 entity.getShippingFee(),
                 entity.getTotalAmount(),
-                entity.getVoucherCode(),
+                null, // Never expose a redeemable code, including on legacy orders.
                 entity.getReceiverName(),
                 entity.getReceiverPhone(),
                 entity.getDeliveryAddress(),

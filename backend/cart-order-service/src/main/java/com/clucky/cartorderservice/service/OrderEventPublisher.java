@@ -219,9 +219,6 @@ public class OrderEventPublisher {
         if (order.getTotalAmount() != null) {
             payload.put("totalAmount", order.getTotalAmount());
         }
-        if (order.getVoucherCode() != null) {
-            payload.put("voucherCode", order.getVoucherCode());
-        }
         if (order.getReceiverName() != null) {
             payload.put("receiverName", order.getReceiverName());
         }

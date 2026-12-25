@@ -121,6 +121,8 @@ public interface OrderRepository extends JpaRepository<Order, Long>, JpaSpecific
         SELECT o FROM Order o
         WHERE o.status = 'COMPLETED'
           AND o.id > :afterOrderId
+          AND NOT (o.paymentMethod = 'COD' AND o.paymentStatus = 'PENDING'
+                   AND COALESCE(o.merchantPaymentStatus, '') = 'PAID_SIMULATED')
         ORDER BY o.id ASC
     """)
     List<Order> findCompletedOrdersAfter(@Param("afterOrderId") Long afterOrderId, Pageable pageable);

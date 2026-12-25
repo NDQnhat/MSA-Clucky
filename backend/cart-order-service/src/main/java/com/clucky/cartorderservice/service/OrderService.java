@@ -566,8 +566,6 @@ public class OrderService {
                 order.setDeclaredTransfer(BigDecimal.ZERO);
             }
             // Personal credentials never enter Order persistence or outbound events.
-            order.setVoucherCode(voucherCalc.valid() && request.voucherCode() != null
-                    && voucherCalc.voucherInstanceId() == null ? request.voucherCode().trim() : null);
             order.setReceiverName(request.receiverName().trim());
             order.setReceiverPhone(request.receiverPhone().trim());
             order.setDeliveryAddress(request.deliveryAddress() == null ? null : request.deliveryAddress().trim());
@@ -616,10 +614,10 @@ public class OrderService {
                     throw new ApiException(ErrorCode.RESOURCE_CONFLICT, "Đơn đã kết thúc giữ hàng");
                 }
 
-                if (order.getVoucherCode() != null || request.voucherInstanceId() != null) {
+                if (request.voucherInstanceId() != null) {
                     voucherRecovery.track(order.getId());
                     loyaltyClient.reserveVoucher(order.getId(), customerId, order.getStoreId(),
-                            order.getVoucherCode(), request.voucherInstanceId(), subtotal, voucherCalc.discountAmount());
+                            null, request.voucherInstanceId(), subtotal, voucherCalc.discountAmount());
                 }
                 if (voucherCalc.valid() && jdbc != null) {
                     jdbc.update("""
@@ -908,8 +906,6 @@ public class OrderService {
                 order.setDeclaredTransfer(BigDecimal.ZERO);
             }
             order.setPaymentMethod(effectivePaymentMethod);
-            order.setVoucherCode(counterVoucher.valid() && request.voucherCode() != null
-                    && counterVoucher.voucherInstanceId() == null ? request.voucherCode().trim() : null);
             order.setSubtotal(subtotal);
             order.setDiscountAmount(counterVoucher.discountAmount().add(tierDiscount));
             order.setPointsUsed(counterLoyalty == null ? 0 : counterLoyalty.pointsUsed());

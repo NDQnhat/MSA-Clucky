@@ -189,7 +189,18 @@ public class ReportProjectionService {
         }
         tracker.setUpdatedAt(Instant.now());
 
+        if (itemStatsRepository != null && !tracker.isItemsContributed() && !isExpiredOrder
+                && "order.completed".equals(event.eventType()) && payload.path("items").isArray()
+                && !payload.path("items").isEmpty()) {
+            // Keep only reporting fields if payment or the store arrives later.
+            var snapshot = objectMapper.createObjectNode();
+            for (String field : List.of("items", "discountAmount", "pointsAmount", "type", "orderSource")) {
+                if (payload.has(field)) snapshot.set(field, payload.get(field));
+            }
+            tracker.setPendingBreakdown(snapshot);
+        }
         if (tracker.isContributed()) {
+            finishContribution(tracker);
             return handlePostContributionReconciliation(tracker, eventReconciliationStatus);
         }
 
@@ -240,12 +251,18 @@ public class ReportProjectionService {
                     reconciledTransfer, pendingReconciliation, trackerExcess, trackerExpired);
         }
 
-        if (itemStatsRepository != null && !tracker.isItemsContributed()) {
-            projectOrderBreakdownAndItemsFromPayload(tracker, payload);
-        }
-
         tracker.setContributed(true);
+        finishContribution(tracker);
         return true;
+    }
+
+    void finishContribution(OrderProjectionTracker tracker) {
+        if (!tracker.isContributed() || EXPIRED_RECEIPT_STATUS.equals(tracker.getReconciliationStatus())) return;
+        if (tracker.getPendingBreakdown() != null && !tracker.isItemsContributed()) {
+            projectOrderBreakdownAndItemsFromPayload(tracker, tracker.getPendingBreakdown());
+        }
+        tracker.setPendingBreakdown(null);
+        drainPendingRefunds(tracker);
     }
 
     public record ItemLineInput(
@@ -264,7 +281,9 @@ public class ReportProjectionService {
             String orderType,
             List<ItemLineInput> rawItems
     ) {
-        if (tracker == null || tracker.isItemsContributed()) {
+        if (tracker == null || tracker.isItemsContributed() || itemStatsRepository == null
+                || rawItems == null || rawItems.stream().noneMatch(item -> item != null
+                    && item.itemRefId() != null && item.itemRefId() > 0 && item.quantity() > 0)) {
             return;
         }
         BigDecimal safeDiscount = nonNull(discountAmount).max(BigDecimal.ZERO);
@@ -517,6 +536,8 @@ public class ReportProjectionService {
         if (refundAmount.signum() <= 0) {
             return;
         }
+        // Serialize the first refund and first contribution even when the tracker did not exist.
+        trackerRepository.initialize(orderId, event.occurredAt().atZone(VIETNAM_ZONE).toLocalDate());
         var trackerOpt = trackerRepository.findByOrderId(orderId);
         if (trackerOpt.isEmpty() || !trackerOpt.get().isContributed() || trackerOpt.get().getStoreId() == 0) {
             // Do not claim eventId yet if we cannot persist pending refund; queue durably when JDBC is present.
@@ -557,8 +578,8 @@ public class ReportProjectionService {
                     applyRefundToTracker(tracker, amt);
                 }
                 jdbcTemplate.update("DELETE FROM review_report_service.pending_refund_events WHERE event_id = ?", eventId);
-            } catch (Exception ignored) {
-                // Keep pending row for retry/inspection rather than silently dropping.
+            } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+                throw new IllegalStateException("Invalid pending refund payload", failure);
             }
         }
     }

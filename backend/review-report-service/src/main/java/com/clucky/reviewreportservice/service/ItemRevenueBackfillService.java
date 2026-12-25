@@ -2,7 +2,6 @@ package com.clucky.reviewreportservice.service;
 
 import com.clucky.reviewreportservice.client.OrderServiceClient;
 import com.clucky.reviewreportservice.entity.OrderProjectionTracker;
-import com.clucky.reviewreportservice.repository.DailyItemStatsRepository;
 import com.clucky.reviewreportservice.repository.DailyStoreStatsRepository;
 import com.clucky.reviewreportservice.repository.OrderProjectionTrackerRepository;
 import org.slf4j.Logger;
@@ -30,7 +29,6 @@ public class ItemRevenueBackfillService {
     private final OrderServiceClient orderServiceClient;
     private final OrderProjectionTrackerRepository trackerRepository;
     private final DailyStoreStatsRepository storeStatsRepository;
-    private final DailyItemStatsRepository itemStatsRepository;
     private final ReportProjectionService projectionService;
     private final TransactionTemplate transactionTemplate;
     private final String revenueEventPolicy;
@@ -40,7 +38,6 @@ public class ItemRevenueBackfillService {
             OrderServiceClient orderServiceClient,
             OrderProjectionTrackerRepository trackerRepository,
             DailyStoreStatsRepository storeStatsRepository,
-            DailyItemStatsRepository itemStatsRepository,
             ReportProjectionService projectionService,
             PlatformTransactionManager transactionManager,
             @Value("${clucky.reports.revenue-event:false}") String revenueEventPolicy
@@ -48,25 +45,17 @@ public class ItemRevenueBackfillService {
         this.orderServiceClient = orderServiceClient;
         this.trackerRepository = trackerRepository;
         this.storeStatsRepository = storeStatsRepository;
-        this.itemStatsRepository = itemStatsRepository;
         this.projectionService = projectionService;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.revenueEventPolicy = revenueEventPolicy;
     }
 
     @EventListener(ApplicationReadyEvent.class)
-    public void triggerInitialBackfillIfEmpty() {
+    public void triggerInitialBackfill() {
         if ("false".equalsIgnoreCase(revenueEventPolicy)) {
             return;
         }
         CompletableFuture.runAsync(() -> {
-            try {
-                if (itemStatsRepository.count() > 0) {
-                    return;
-                }
-            } catch (Exception ex) {
-                return;
-            }
             for (int attempt = 1; attempt <= 4; attempt++) {
                 try {
                     Thread.sleep(8000L * attempt);
@@ -84,7 +73,7 @@ public class ItemRevenueBackfillService {
     }
 
     public int runBackfill() {
-        if (!running.compareAndSet(false, true)) {
+        if ("false".equalsIgnoreCase(revenueEventPolicy) || !running.compareAndSet(false, true)) {
             return 0;
         }
         int totalProcessed = 0;
@@ -124,6 +113,14 @@ public class ItemRevenueBackfillService {
 
         trackerRepository.initialize(dto.orderId(), statDate);
         OrderProjectionTracker tracker = trackerRepository.findByOrderId(dto.orderId()).orElseThrow();
+        if (tracker.getStoreId() != 0 && !tracker.getStoreId().equals(dto.storeId())) {
+            throw new IllegalArgumentException("Conflicting store for report order");
+        }
+        if ("EXPIRED_RECEIPT".equals(tracker.getReconciliationStatus())
+                || (!tracker.isContributed() && "payment.confirmed".equals(revenueEventPolicy))) {
+            return false;
+        }
+        projectionService.finishContribution(tracker);
         if (tracker.isItemsContributed()) {
             return false;
         }
@@ -197,6 +194,7 @@ public class ItemRevenueBackfillService {
                 dto.type(),
                 itemInputs
         );
+        projectionService.finishContribution(tracker);
         tracker.setUpdatedAt(Instant.now());
         return true;
     }

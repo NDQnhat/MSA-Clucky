@@ -87,7 +87,12 @@ compose up -d --no-deps --no-build --pull never --wait --wait-timeout 240 api-ga
 
 registered=false
 for attempt in $(seq 1 60); do
-  if compose exec -T api-gateway curl --fail --silent --max-time 5 -H 'Accept: application/json' http://discovery-server:8761/eureka/apps |
+  if compose exec -T api-gateway sh -ec '
+    if [ -n "${EUREKA_PASSWORD:-}" ]; then
+      auth=$(printf "%s:%s" "$EUREKA_USERNAME" "$EUREKA_PASSWORD" | base64 -w 0)
+      printf "Authorization: Basic %s\n" "$auth"
+    fi | curl --fail --silent --max-time 5 -H @- -H "Accept: application/json" http://discovery-server:8761/eureka/apps
+  ' |
     python3 -c 'import json,sys; data=json.load(sys.stdin)["applications"].get("application", []); apps=data if isinstance(data,list) else [data]; expected=set(sys.argv[1:]); healthy={app["name"].lower() for app in apps if any(item.get("status")=="UP" for item in (app.get("instance",[]) if isinstance(app.get("instance",[]),list) else [app["instance"]]))}; sys.exit(0 if expected <= healthy else 1)' "${SERVICES[@]:2}"; then
     registered=true; break
   fi

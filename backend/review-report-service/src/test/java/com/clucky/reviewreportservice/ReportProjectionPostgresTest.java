@@ -50,11 +50,12 @@ class ReportProjectionPostgresTest {
             return factory;
         }
         @Bean JpaTransactionManager transactionManager(EntityManagerFactory factory) { return new JpaTransactionManager(factory); }
+        @Bean JdbcTemplate jdbcTemplate(DataSource source) { return new JdbcTemplate(source); }
         @Bean ReportProjectionService orderPolicy(DailyStoreStatsRepository stats, OrderProjectionTrackerRepository trackers, ProcessedEventRepository events) {
             return new ReportProjectionService(stats, trackers, events, "order.completed");
         }
-        @Bean ReportProjectionService paymentPolicy(DailyStoreStatsRepository stats, OrderProjectionTrackerRepository trackers, ProcessedEventRepository events) {
-            return new ReportProjectionService(stats, trackers, events, "payment.confirmed");
+        @Bean ReportProjectionService paymentPolicy(DailyStoreStatsRepository stats, DailyItemStatsRepository items, OrderProjectionTrackerRepository trackers, ProcessedEventRepository events) {
+            return new ReportProjectionService(stats, items, trackers, events, new com.fasterxml.jackson.databind.ObjectMapper(), "payment.confirmed");
         }
     }
 
@@ -77,6 +78,39 @@ class ReportProjectionPostgresTest {
         assertEquals(new BigDecimal(revenue), row.get("revenue"));
         assertEquals(new BigDecimal(cod), row.get("cod_amount"));
         assertEquals(new BigDecimal(transfer), row.get("transfer_amount"));
+    }
+
+    @Test
+    void paymentPolicyProjectsItemsOnceOnPaymentDateInEitherOrder() {
+        var jdbc = new JdbcTemplate(source);
+        for (boolean paymentFirst : new boolean[] {true, false}) {
+            long order = id(), store = id();
+            var completed = order(order, store);
+            ((ObjectNode) completed.payload()).putArray("items").addObject()
+                    .put("itemType", "PRODUCT").put("productId", 42).put("quantity", 2).put("lineTotal", 120000)
+                    .putObject("itemNameI18n").put("vi", "Ga").put("en", "Chicken");
+            var confirmed = payment(order, store);
+            paymentPolicy.processProjectionEvent(paymentFirst ? confirmed : completed);
+            paymentPolicy.processProjectionEvent(paymentFirst ? completed : confirmed);
+            paymentPolicy.processProjectionEvent(new DomainEvent(UUID.randomUUID().toString(), completed.correlationId(),
+                    completed.eventType(), completed.sourceService(), completed.occurredAt(), completed.payload()));
+            assertEquals(2, jdbc.queryForObject("SELECT quantity_sold FROM review_report_service.daily_item_stats "
+                    + "WHERE store_id=? AND stat_date=DATE '2026-11-04' AND item_ref_id=42", Integer.class, store));
+            assertStats(store, "2026-11-04", 1, 90000, 0, 90000);
+        }
+    }
+
+    @Test
+    void earlyRefundIsDrainedOnceWhenRevenueArrives() {
+        long order = id(), store = id();
+        var refund = event(UUID.randomUUID().toString(), "refund.processed", order, store, "2026-11-05T01:00:00Z");
+        ((ObjectNode) refund.payload()).put("amount", 20000);
+        orderPolicy.handleRefundProcessed(refund);
+        orderPolicy.processProjectionEvent(order(order, store));
+        orderPolicy.handleRefundProcessed(refund);
+        assertStats(store, "2026-11-05", 1, 100000, 100000, 0);
+        assertEquals(0, new JdbcTemplate(source).queryForObject(
+                "SELECT count(*) FROM review_report_service.pending_refund_events WHERE order_id=?", Integer.class, order));
     }
 
     @Test

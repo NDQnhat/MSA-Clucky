@@ -61,6 +61,13 @@ public class OrderProjectionTracker {
     @Column(name = "contributed", nullable = false)
     private boolean contributed = false;
 
+    @org.hibernate.annotations.JdbcTypeCode(org.hibernate.type.SqlTypes.JSON)
+    @Column(name = "pending_breakdown", columnDefinition = "jsonb")
+    private com.fasterxml.jackson.databind.JsonNode pendingBreakdown;
+
+    public com.fasterxml.jackson.databind.JsonNode getPendingBreakdown() { return pendingBreakdown; }
+    public void setPendingBreakdown(com.fasterxml.jackson.databind.JsonNode value) { pendingBreakdown = value; }
+
     @Column(name = "items_contributed", nullable = false)
     private boolean itemsContributed = false;
 
