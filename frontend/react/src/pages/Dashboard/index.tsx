@@ -605,9 +605,11 @@ export default function Dashboard({
       }),
     ]).then(([ordersRes, alertsRes, reviewRes]) => {
       if (controller.signal.aborted) return;
-      if (ordersRes) setOrderSnapshot(ordersRes);
-      if (alertsRes) setInventoryAlerts(alertsRes);
-      if (reviewRes) setReviewSummary(reviewRes);
+      if (ordersRes && typeof ordersRes === 'object') setOrderSnapshot(ordersRes);
+      if (alertsRes && typeof alertsRes === 'object') setInventoryAlerts(alertsRes);
+      if (reviewRes && typeof reviewRes === 'object' && typeof reviewRes.averageRating === 'number') {
+        setReviewSummary(reviewRes);
+      }
     });
 
     return () => controller.abort();
@@ -1041,8 +1043,8 @@ export default function Dashboard({
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                     {reviewSummary
                       ? t('business:dashboard.reviewAlertDetail', {
-                          value1: reviewSummary.averageRating.toFixed(1),
-                          value2: number(reviewSummary.unrepliedVisibleCount),
+                          value1: Number(reviewSummary.averageRating ?? 0).toFixed(1),
+                          value2: number(Number(reviewSummary.unrepliedVisibleCount ?? 0)),
                         })
                       : '—'}
                   </Typography.Text>

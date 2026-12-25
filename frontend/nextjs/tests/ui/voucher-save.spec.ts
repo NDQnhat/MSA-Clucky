@@ -29,11 +29,15 @@ for (const scenario of [
       expect(route.request().method()).toBe("PUT");
       const payload = route.request().postDataJSON();
       expect(payload).toMatchObject({
-        version: 3, code: null, title: "Updated Branch Offer", status: "ACTIVE",
+        version: 3, code: null,
+        title: { vi: "Updated Branch Offer", en: "Updated Branch Offer" },
+        status: "ACTIVE",
         applicability: "SELECTED", storeIds: [testStore.id],
         scope: scenario.scope, storeId: scenario.storeId,
       });
-      voucher = { ...voucher, ...payload, version: 4 };
+      const titleI18n = typeof payload.title === "object" && payload.title ? payload.title : undefined;
+      const title = titleI18n ? (titleI18n.vi || titleI18n.en || voucher.title) : payload.title;
+      voucher = { ...voucher, ...payload, title, titleI18n, version: 4 };
       saved = true;
       await route.fulfill({ json: voucher });
     });

@@ -17,5 +17,23 @@ export async function seedApi(page: Page) {
   await page.route("**/api/refund-requests**", route => route.fulfill({ json: [] }));
   await page.route(/\/api\/orders(?:\/my)?(?:\?.*)?$/, route => route.request().method() === "GET"
     ? route.fulfill({ json: { content: [], totalElements: 0, totalPages: 0 } }) : route.fallback());
+  await page.route("**/api/orders/dashboard-summary**", route => route.fulfill({ json: {
+    recentOrders: [], activeKitchenCount: 0, todayOrderCount: 0, todayCancelledCount: 0, openRefundRequestCount: 0,
+  } }));
+  await page.route("**/api/reports/dashboard**", route => route.fulfill({ json: {
+    todayRevenue: 0, todayOrders: 0, pendingOrders: 0, totalRevenue: 0, totalOrders: 0,
+    activeStores: 1, totalCustomers: 0, dailyStats: [], storeStats: [],
+  } }));
+  await page.route("**/api/reports/revenue**", route => route.fulfill({ json: {
+    totalRevenue: 0, totalOrders: 0, totalCancelledOrders: 0, cancelledAmount: 0,
+    totalDiscountAmount: 0, totalPointsAmount: 0, series: [],
+  } }));
+  await page.route("**/api/reports/items**", route => route.fulfill({ json: { items: [], total: 0 } }));
+  await page.route("**/api/stores/*/inventory/alerts**", route => route.fulfill({ json: {
+    totalItems: 0, lowStockCount: 0, outOfStockCount: 0, items: [],
+  } }));
+  await page.route("**/api/reviews/moderation/summary**", route => route.fulfill({ json: {
+    totalReviews: 0, visibleCount: 0, hiddenCount: 0, deletedCount: 0, unrepliedVisibleCount: 0, averageRating: 0,
+  } }));
   await page.route("**/api/loyalty/me?*", route => route.fulfill({ json: { points: { availablePoints: 0 } } }));
 }
