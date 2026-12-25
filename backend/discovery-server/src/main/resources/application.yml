@@ -22,3 +22,8 @@ management:
     web:
       exposure:
         include: health,info
+clucky:
+  security:
+    eureka:
+      username: ${EUREKA_USERNAME:}
+      password: ${EUREKA_PASSWORD:}

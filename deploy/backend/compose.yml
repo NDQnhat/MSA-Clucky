@@ -8,7 +8,11 @@ x-environment: &environment
   SERVER_PORT: "8080"
   SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
   CONFIG_SERVER_URL: http://config-server:8888
-  EUREKA_URL: http://discovery-server:8761/eureka/
+  CONFIG_SERVER_USERNAME: ${CONFIG_SERVER_USERNAME:-}
+  CONFIG_SERVER_PASSWORD: ${CONFIG_SERVER_PASSWORD:-}
+  EUREKA_URL: ${EUREKA_URL:-http://discovery-server:8761/eureka/}
+  EUREKA_USERNAME: ${EUREKA_USERNAME:-}
+  EUREKA_PASSWORD: ${EUREKA_PASSWORD:-}
   POSTGRES_HOST: postgres
   POSTGRES_PORT: "5432"
   POSTGRES_USER: ${POSTGRES_USER:-clucky}
@@ -129,6 +133,8 @@ services:
     environment:
       SERVER_PORT: "8888"
       CONFIG_SERVER_NATIVE_SEARCH_LOCATIONS: file:/config-repo
+      CONFIG_SERVER_USERNAME: ${CONFIG_SERVER_USERNAME:-}
+      CONFIG_SERVER_PASSWORD: ${CONFIG_SERVER_PASSWORD:-}
     volumes:
       - ./config-repo:/config-repo:ro
     depends_on:
@@ -148,14 +154,14 @@ services:
     logging: *logging
     environment:
       SERVER_PORT: "8761"
+      EUREKA_USERNAME: ${EUREKA_USERNAME:-}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD:-}
     depends_on:
       config-server:
         condition: service_healthy
 
   identity-service:
     <<: *java
-    # Required to read the SSH-owned 0600 Firebase service-account bind mount; other 11 Java services run non-root (10001).
-    user: "0:0"
     image: clucky-identity-service:${IMAGE_TAG:?IMAGE_TAG is required}
     environment:
       <<: *environment

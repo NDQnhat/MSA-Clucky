@@ -216,13 +216,26 @@ public class AuthService {
     @Transactional
     public AuthResult login(LoginRequest request, String userAgent, String ipAddress) {
         String identifier = request.email() == null ? null : request.email().trim();
+        String normalizedIdentifier = identifier == null ? "" : identifier.toLowerCase(Locale.ROOT);
         boolean phoneLogin = identifier != null && (identifier.startsWith("+") || identifier.matches("0[0-9]{9}"));
-        User user = (phoneLogin
-                ? phoneUser(PhoneNumbers.normalize(identifier), true)
-                : userRepository.findByLogin(normalizeEmail(identifier)))
-                .orElseThrow(() -> new ApiException(ErrorCode.INVALID_CREDENTIALS));
+        if (phoneLogin) {
+            normalizedIdentifier = PhoneNumbers.normalize(identifier);
+        } else {
+            normalizedIdentifier = normalizeEmail(identifier);
+        }
+        String idRateLimitKey = enforceLoginRateLimit(normalizedIdentifier, ipAddress);
 
-        if (user.getPasswordHash() == null || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+        User user = (phoneLogin
+                ? phoneUser(normalizedIdentifier, true)
+                : userRepository.findByLogin(normalizedIdentifier))
+                .orElse(null);
+
+        if (user == null || user.getPasswordHash() == null) {
+            passwordEncoder.matches(request.password() == null ? "" : request.password(), DUMMY_BCRYPT_HASH);
+            throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
+        }
+
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             throw new ApiException(ErrorCode.INVALID_CREDENTIALS);
         }
 
@@ -250,7 +263,46 @@ public class AuthService {
             throw new ApiException(ErrorCode.EMAIL_NOT_VERIFIED);
         }
 
+        if (redis != null && idRateLimitKey != null) {
+            try {
+                redis.delete(idRateLimitKey);
+            } catch (RuntimeException ignored) { }
+        }
         return issueSession(user, userAgent, ipAddress);
+    }
+
+    private String enforceLoginRateLimit(String normalizedIdentifier, String ipAddress) {
+        if (redis == null) {
+            return null;
+        }
+        String normalizedIp = (ipAddress != null && !ipAddress.isBlank() && ipAddress.trim().length() <= 64)
+                ? ipAddress.trim() : null;
+        String idHash = RefreshTokenService.hash(normalizedIdentifier == null ? "" : normalizedIdentifier);
+        String idKey = "rate-limit:login:id:" + idHash;
+        try {
+            if (normalizedIp != null) {
+                String ipKey = "rate-limit:login:ip:" + normalizedIp;
+                Long ipCount = redis.execute(LOGIN_RATE_LIMIT, java.util.List.of(ipKey), "60000");
+                if (ipCount == null) {
+                    throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+                }
+                if (ipCount > 30) {
+                    throw new ApiException(ErrorCode.TOO_MANY_REQUESTS);
+                }
+            }
+            Long idCount = redis.execute(LOGIN_RATE_LIMIT, java.util.List.of(idKey), "300000");
+            if (idCount == null) {
+                throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            if (idCount > 10) {
+                throw new ApiException(ErrorCode.TOO_MANY_REQUESTS);
+            }
+            return idKey;
+        } catch (ApiException failure) {
+            throw failure;
+        } catch (RuntimeException failure) {
+            throw new ApiException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
     }
 
     @Transactional

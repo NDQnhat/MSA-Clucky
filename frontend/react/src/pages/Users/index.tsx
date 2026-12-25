@@ -75,9 +75,16 @@ export const UsersPage: React.FC = () => {
     setLoading(true);
     setLoadError("");
     try {
-      const data = await usersApi.list(undefined, controller.signal);
-      if (controller.signal.aborted) return;
-      setUsers(data);
+      const pageSize = 200;
+      const maxPages = 5;
+      const collected: AdminUser[] = [];
+      for (let page = 0; page < maxPages; page++) {
+        const batch = await usersApi.list({ page, size: pageSize }, controller.signal);
+        if (controller.signal.aborted) return;
+        collected.push(...batch);
+        if (batch.length < pageSize) break;
+      }
+      setUsers(collected);
       setApiAvailable(true);
     } catch (error) {
       if (controller.signal.aborted) return;

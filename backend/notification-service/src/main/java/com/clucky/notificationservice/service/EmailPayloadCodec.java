@@ -30,7 +30,12 @@ public class EmailPayloadCodec {
             JwtSettings settings,
             @Value("${clucky.security.email-enc-key:}") String emailEncKey,
             @Value("${clucky.security.email-enc-key-previous:}") String previousEmailEncKey) {
-        String activeSecret = emailEncKey != null && !emailEncKey.isBlank() ? emailEncKey : settings.secret();
+        boolean usingDedicatedKey = emailEncKey != null && !emailEncKey.isBlank();
+        String activeSecret = usingDedicatedKey ? emailEncKey : settings.secret();
+        if (!usingDedicatedKey) {
+            org.slf4j.LoggerFactory.getLogger(EmailPayloadCodec.class)
+                    .warn("event=security_key_fallback key=EMAIL_ENC_KEY fallback=JWT_SECRET");
+        }
         byte[] activeBytes = activeSecret == null ? new byte[0] : activeSecret.getBytes(StandardCharsets.UTF_8);
         if (activeBytes.length < 32) {
             throw new IllegalArgumentException("Email snapshots require a configured secret of at least 32 UTF-8 bytes");

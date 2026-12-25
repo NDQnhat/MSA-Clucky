@@ -71,6 +71,10 @@ public class PersonalVoucherService {
         this.audit = audit;
         // Explicit voucher keys take precedence. Existing installations without
         // them derive separate, stable keys from the already required JWT secret.
+        if (hmacKey == null || hmacKey.isBlank() || encryptionKey == null || encryptionKey.isBlank()) {
+            org.slf4j.LoggerFactory.getLogger(PersonalVoucherService.class)
+                    .warn("event=security_key_fallback key=CLUCKY_VOUCHER_KEYS fallback=JWT_SECRET");
+        }
         this.hmacKey = hmacKey == null || hmacKey.isBlank()
                 ? derivedKey(jwtSecret, "clucky-personal-voucher-hmac-v1") : hmacKey;
         this.encryptionKey = encryptionKey == null || encryptionKey.isBlank()

@@ -170,6 +170,25 @@ class BackendEnvironmentTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, key):
                 validate_environment(json.dumps({**self.values, key: "clucky-dev-secret-placeholder-1234567890"}))
 
+    def test_control_plane_auth_is_optional_paired_and_synthesizes_eureka_url(self):
+        with self.assertRaisesRegex(ValueError, "CONFIG_SERVER_USERNAME"):
+            validate_environment(json.dumps({**self.values, "CONFIG_SERVER_PASSWORD": "strong-config-pass-1234"}))
+        with self.assertRaisesRegex(ValueError, "EUREKA_PASSWORD"):
+            validate_environment(json.dumps({**self.values, "EUREKA_USERNAME": "svc-eureka", "EUREKA_PASSWORD": "short"}))
+        with self.assertRaisesRegex(ValueError, "EUREKA_USERNAME"):
+            validate_environment(json.dumps({**self.values, "EUREKA_USERNAME": "bad:user", "EUREKA_PASSWORD": "strong-eureka-pass-1234"}))
+        settings = {
+            **self.values,
+            "CONFIG_SERVER_USERNAME": "cfg-svc",
+            "CONFIG_SERVER_PASSWORD": "strong-config-pass-1234",
+            "EUREKA_USERNAME": "eureka-svc",
+            "EUREKA_PASSWORD": "strong-eureka-pass-1234",
+        }
+        prepare(self.root, self.release, json.dumps(settings))
+        content = (self.root / "backend/incoming" / self.release / "runtime.env").read_text()
+        self.assertIn("CONFIG_SERVER_USERNAME='cfg-svc'", content)
+        self.assertIn("EUREKA_URL='http://eureka-svc:strong-eureka-pass-1234@discovery-server:8761/eureka/'", content)
+
     def test_shared_secret_keeps_frontend_mapbox_tokens_out_of_backend_runtime(self):
         settings = {**self.values, "MAPBOX_GEOCODING_TOKEN": "sk.server-mapbox",
                     "NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN": "pk.customer-mapbox", "VITE_MAPBOX_ACCESS_TOKEN": "pk.admin-mapbox"}

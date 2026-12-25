@@ -447,10 +447,14 @@ public class PaymentFlow {
     public void reconcile(long paymentId) {
         Long orderId = jdbc.queryForObject("SELECT order_id FROM payment_service.payments WHERE id=?", Long.class, paymentId);
         lockOrder(orderId);
-        Payment payment = jdbc.query("SELECT * FROM payment_service.payments WHERE id=? AND live_payment FOR UPDATE", PAYMENT, paymentId)
+        Payment payment = jdbc.query(
+                "SELECT * FROM payment_service.payments "
+                        + "WHERE id=? AND (live_payment OR (pos_order AND closed_reason='EXPIRED' AND NOT live_payment)) FOR UPDATE",
+                PAYMENT, paymentId)
                 .stream().findFirst().orElse(null);
         if (payment == null) return;
-        boolean closed = payment.closedReason() != null || !Set.of("PAID","COLLECTED").contains(payment.status()) && !payment.expiresAt().isAfter(Instant.now());
+        boolean closed = !payment.livePayment() || payment.closedReason() != null
+                || !Set.of("PAID","COLLECTED").contains(payment.status()) && !payment.expiresAt().isAfter(Instant.now());
         int allocated = jdbc.update("UPDATE payment_service.bank_transactions SET payment_id=?,store_id=?,matched_order_code=?,status=?,reason=? "
                 + "WHERE candidate_payment_id=? AND payment_id IS NULL AND collection_id IS NULL AND transfer_direction='in' AND status='PENDING_RECONCILIATION' AND webhook_fingerprint IS NOT NULL AND conflict_count=0",
                 payment.id(), payment.storeId(), payment.orderCode(), closed ? "LATE_RECEIPT" : "MATCHED", closed ? "ORDER_CLOSED" : "ALLOCATED",

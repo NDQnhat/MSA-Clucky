@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 class BackendEnvironmentError(ValueError):
@@ -67,6 +67,18 @@ def validate_environment(raw):
                 raise BackendEnvironmentError(f"{key} must contain at least 32 UTF-8 bytes when set")
             if any(marker in value.lower() for marker in placeholder_markers):
                 raise BackendEnvironmentError(f"{key} must not contain placeholder text")
+    for prefix in ("CONFIG_SERVER", "EUREKA"):
+        user_key, pass_key = f"{prefix}_USERNAME", f"{prefix}_PASSWORD"
+        user_val, pass_val = values.get(user_key, ""), values.get(pass_key, "")
+        if bool(user_val) != bool(pass_val):
+            raise BackendEnvironmentError(f"{user_key} and {pass_key} must both be set when enabling control-plane auth")
+        if user_val and pass_val:
+            if any(char in user_val for char in (":", "/", "@")) or any(char.isspace() for char in user_val):
+                raise BackendEnvironmentError(f"{user_key} must not contain whitespace, ':', '/', or '@'")
+            if len(pass_val.encode()) < 16:
+                raise BackendEnvironmentError(f"{pass_key} must contain at least 16 UTF-8 bytes when set")
+            if any(marker in pass_val.lower() for marker in placeholder_markers):
+                raise BackendEnvironmentError(f"{pass_key} must not contain placeholder text")
     for key, port in (("FRONTEND_CUSTOMER_URL", ""), ("FRONTEND_ADMIN_URL", ":8081")):
         if not values.get(key):
             host = os.environ.get("VPS_HOST", "")
@@ -131,6 +143,10 @@ def prepare(root, release, raw):
     if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
         raise ValueError("Invalid Firebase project")
     values.update(IMAGE_TAG=release, VPS_WORKDIR=str(root), FIREBASE_PROJECT_ID=project)
+    if values.get("EUREKA_USERNAME") and values.get("EUREKA_PASSWORD"):
+        eureka_user = quote(values["EUREKA_USERNAME"], safe="")
+        eureka_pass = quote(values["EUREKA_PASSWORD"], safe="")
+        values["EUREKA_URL"] = f"http://{eureka_user}:{eureka_pass}@discovery-server:8761/eureka/"
     values["FIREBASE_CREDENTIAL_REVISION"] = hashlib.sha256(firebase.read_bytes()).hexdigest()
     directory = root / "backend" / "incoming" / release
     if any(path.is_symlink() for path in (directory, *directory.parents)):

@@ -35,7 +35,15 @@ public class BranchAccountService {
         this.audit = audit;
     }
 
-    private void lock() { jdbc.execute("SELECT pg_advisory_xact_lock(192615)"); }
+    private void lockStore(long storeId) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "branch-store:" + storeId);
+    }
+    private void lockLogin(String login) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "branch-login:" + login);
+    }
+    private void lockChallenge(UUID challengeId) {
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", Object.class, "branch-challenge:" + challengeId);
+    }
     private ApiException failure(ErrorCode code) { return new ApiException(code); }
     private String normalized(String value) { return value.trim().toLowerCase(Locale.ROOT); }
     private long number(Map<String, Object> row, String field) { return ((Number) row.get(field)).longValue(); }
@@ -60,7 +68,9 @@ public class BranchAccountService {
     private void reauthenticate(String password) {
         var actor = CurrentActor.require();
         otp.limitVerification("branch-reauth:" + actor.userId(), "BRANCH");
-        var account = user(actor.userId());
+        var rows = jdbc.queryForList("SELECT status, password_hash FROM identity_service.users WHERE id=?", actor.userId());
+        if (rows.isEmpty()) throw failure(ErrorCode.RESOURCE_NOT_FOUND);
+        var account = rows.getFirst();
         if (!"ACTIVE".equals(account.get("status")) || account.get("password_hash") == null
                 || !passwords.matches(password, account.get("password_hash").toString())) throw failure(ErrorCode.INVALID_CREDENTIALS);
     }
@@ -94,8 +104,8 @@ public class BranchAccountService {
 
     @Transactional
     public Pair provision(long storeId, Provision request) {
-        lock();
         if (storeId <= 0) throw failure(ErrorCode.VALIDATION_ERROR);
+        lockStore(storeId);
         var actor = user(request.actorId());
         if (!"ADMIN".equals(actor.get("role")) || !"ACTIVE".equals(actor.get("status"))) throw failure(ErrorCode.FORBIDDEN);
         String hash = otp.verifier(storeId + ":" + normalized(request.recoveryEmail()) + ":" + request.actorId());
@@ -120,9 +130,9 @@ public class BranchAccountService {
 
     @Transactional
     public Challenge request(RequestChallenge request) {
-        lock();
         String login = normalized(request.login());
         otp.limitIssuance("branch:" + login, "BRANCH");
+        lockLogin(login);
         var matches = jdbc.queryForList("SELECT * FROM identity_service.users WHERE login_name=? OR (login_name IS NULL AND email=?) FOR UPDATE", login, login);
         UUID opaque = UUID.randomUUID();
         if (matches.isEmpty()) return new Challenge(opaque);
@@ -155,10 +165,15 @@ public class BranchAccountService {
 
     @Transactional
     public Challenge manage(long targetId, Management request) {
-        lock();
         var actor = CurrentActor.require();
         if (actor.role() != Role.ADMIN && actor.role() != Role.STORE_MANAGER) throw failure(ErrorCode.FORBIDDEN);
         reauthenticate(request.currentPassword());
+        var targetLookup = jdbc.queryForList("SELECT store_id,current_branch_account FROM identity_service.users WHERE id=?", targetId);
+        if (targetLookup.isEmpty()) throw failure(ErrorCode.RESOURCE_NOT_FOUND);
+        if (!Boolean.TRUE.equals(targetLookup.getFirst().get("current_branch_account"))) throw failure(ErrorCode.FORBIDDEN);
+        long scopedStoreId = number(targetLookup.getFirst(), "store_id");
+        scope(scopedStoreId);
+        lockStore(scopedStoreId);
         var target = user(targetId);
         if (!Boolean.TRUE.equals(target.get("current_branch_account"))) throw failure(ErrorCode.FORBIDDEN);
         long storeId = number(target, "store_id");
@@ -185,11 +200,12 @@ public class BranchAccountService {
     public Challenge requestOwnPasswordChange(String currentPassword) {
         var actor = CurrentActor.require();
         if (actor.role() != Role.STAFF && actor.role() != Role.STORE_MANAGER) throw failure(ErrorCode.FORBIDDEN);
+        if (actor.storeId() == null || actor.storeId() <= 0) throw failure(ErrorCode.FORBIDDEN);
         otp.limitIssuance("branch-own-password:" + actor.userId(), "BRANCH");
-        lock();
+        reauthenticate(currentPassword);
+        lockStore(actor.storeId());
         var account = user(actor.userId());
         if (!activeBranchActor(actor, account)) throw failure(ErrorCode.FORBIDDEN);
-        reauthenticate(currentPassword);
         var settings = branch(actor.storeId());
         if (!Boolean.TRUE.equals(settings.get("email_verified"))) throw failure(ErrorCode.RESOURCE_CONFLICT);
         String recipient = (String) settings.get("recovery_email");
@@ -239,7 +255,13 @@ public class BranchAccountService {
     }
 
     private void finishInternal(Finish request, boolean management, boolean ownPasswordChange) {
-        lock();
+        lockChallenge(request.challengeId());
+        var previewRows = jdbc.queryForList("SELECT store_id FROM identity_service.branch_challenges WHERE id=?", request.challengeId());
+        if (previewRows.isEmpty()) throw failure(ErrorCode.INVALID_OTP);
+        Object previewStoreId = previewRows.getFirst().get("store_id");
+        if (previewStoreId instanceof Number storeNumber) {
+            lockStore(storeNumber.longValue());
+        }
         var rows = jdbc.queryForList("SELECT * FROM identity_service.branch_challenges WHERE id=? FOR UPDATE", request.challengeId());
         if (rows.isEmpty()) throw failure(ErrorCode.INVALID_OTP);
         var challenge = rows.getFirst();
@@ -310,7 +332,12 @@ public class BranchAccountService {
 
     @Transactional
     public void lockAccount(long targetId, boolean locked) {
-        lock(); admin(); var target = user(targetId);
+        admin();
+        var lookup = jdbc.queryForList("SELECT store_id,current_branch_account FROM identity_service.users WHERE id=?", targetId);
+        if (lookup.isEmpty()) throw failure(ErrorCode.RESOURCE_NOT_FOUND);
+        if (!Boolean.TRUE.equals(lookup.getFirst().get("current_branch_account"))) throw failure(ErrorCode.FORBIDDEN);
+        lockStore(number(lookup.getFirst(), "store_id"));
+        var target = user(targetId);
         if (!Boolean.TRUE.equals(target.get("current_branch_account"))) throw failure(ErrorCode.FORBIDDEN);
         jdbc.update("UPDATE identity_service.users SET status=?,updated_at=now() WHERE id=?", locked ? "LOCKED" : "ACTIVE", targetId);
         sessions.revokeAllForUser(targetId);

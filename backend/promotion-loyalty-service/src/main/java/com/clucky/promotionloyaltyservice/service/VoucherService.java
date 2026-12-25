@@ -525,7 +525,7 @@ public class VoucherService {
             java.sql.Timestamp newEnd = java.sql.Timestamp.from(saved.getEndAt());
             jdbc.update("UPDATE promotion_service.customer_voucher_instances SET expires_at=? WHERE campaign_id=? AND state='ISSUED' AND expires_at < ?",
                     newEnd, saved.getId(), newEnd);
-            jdbc.update("UPDATE promotion_service.printed_voucher_instances SET expires_at=?, updated_at=now() WHERE campaign_id=? AND state='ISSUED' AND expires_at < ?",
+            jdbc.update("UPDATE promotion_service.printed_voucher_instances SET expires_at=?, version=version+1 WHERE campaign_id=? AND state='ISSUED' AND expires_at < ?",
                     newEnd, saved.getId(), newEnd);
         }
         audit.record(actorId, actorRole, saved.getStoreId(), "VOUCHER_UPDATED", "VOUCHER", saved.getId(), before, snapshot(saved));

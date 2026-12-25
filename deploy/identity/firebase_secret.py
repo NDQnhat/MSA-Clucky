@@ -28,8 +28,8 @@ def install(root, raw):
     directory = root / "secrets"
     if any(path.is_symlink() for path in (directory, *directory.parents)):
         raise ValueError("Symlinks are not allowed in the secret directory path")
-    directory.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(directory, 0o700)
+    directory.mkdir(mode=0o711, exist_ok=True)
+    os.chmod(directory, 0o711)
     account_file = directory / "firebase-service-account.json"
     env_file = directory / "firebase.env"
     if any(path.is_symlink() or (path.exists() and not path.is_file()) for path in (account_file, env_file)):
@@ -49,7 +49,21 @@ def install(root, raw):
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as output:
                 temporary = Path(output.name)
-                os.chmod(temporary, 0o600)
+                if destination == account_file:
+                    if os.name == "posix":
+                        try:
+                            os.chown(temporary, -1, 10001)
+                            os.chmod(temporary, 0o640)
+                        except PermissionError:
+                            os.chmod(temporary, 0o644)
+                            print(
+                                "Warning: could not chown firebase-service-account.json to group 10001; set mode 0644 inside 0711 secrets directory.",
+                                file=sys.stderr,
+                            )
+                    else:
+                        os.chmod(temporary, 0o644)
+                else:
+                    os.chmod(temporary, 0o600)
                 output.write(content)
                 output.flush()
                 os.fsync(output.fileno())

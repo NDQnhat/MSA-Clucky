@@ -442,10 +442,18 @@ public class ReportProjectionService {
                 statsRepository.upsertBreakdownDelta(
                         storeId, statDate, 1, safeAmount,
                         BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0);
-                trackerOpt.ifPresent(t -> {
-                    t.setCancelledCounted(true);
-                    t.setUpdatedAt(Instant.now());
-                });
+                if (trackerOpt.isPresent()) {
+                    OrderProjectionTracker tracker = trackerOpt.get();
+                    tracker.setCancelledCounted(true);
+                    tracker.setUpdatedAt(Instant.now());
+                } else {
+                    OrderProjectionTracker tracker = new OrderProjectionTracker(
+                            orderId, payload.path("orderCode").asText(null), storeId, statDate,
+                            payload.path("paymentMethod").asText(null),
+                            BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, false, false);
+                    tracker.setCancelledCounted(true);
+                    trackerRepository.save(tracker);
+                }
             }
         }
     }
@@ -479,10 +487,18 @@ public class ReportProjectionService {
                 statsRepository.upsertBreakdownDelta(
                         storeId, statDate, 1, failedAmount,
                         BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0);
-                trackerOpt.ifPresent(t -> {
-                    t.setDeliveryFailedCounted(true);
-                    t.setUpdatedAt(Instant.now());
-                });
+                if (trackerOpt.isPresent()) {
+                    OrderProjectionTracker tracker = trackerOpt.get();
+                    tracker.setDeliveryFailedCounted(true);
+                    tracker.setUpdatedAt(Instant.now());
+                } else {
+                    OrderProjectionTracker tracker = new OrderProjectionTracker(
+                            orderId, payload.path("orderCode").asText(null), storeId, statDate,
+                            payload.path("paymentMethod").asText(null),
+                            BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, false, false, false);
+                    tracker.setDeliveryFailedCounted(true);
+                    trackerRepository.save(tracker);
+                }
             }
         }
     }

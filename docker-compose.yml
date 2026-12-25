@@ -88,6 +88,8 @@ services:
     logging: *default-logging
     environment:
       - CONFIG_SERVER_NATIVE_SEARCH_LOCATIONS=file:/config-repo
+      - CONFIG_SERVER_USERNAME=${CONFIG_SERVER_USERNAME:-}
+      - CONFIG_SERVER_PASSWORD=${CONFIG_SERVER_PASSWORD:-}
     volumes:
       - ./config-repo:/config-repo:ro
     ports:
@@ -113,6 +115,8 @@ services:
     logging: *default-logging
     environment:
       - EUREKA_URL=http://discovery-server:8761/eureka/
+      - EUREKA_USERNAME=${EUREKA_USERNAME:-}
+      - EUREKA_PASSWORD=${EUREKA_PASSWORD:-}
     ports:
       - "127.0.0.1:${EUREKA_PORT:-8761}:8761"
     depends_on:
@@ -134,7 +138,9 @@ services:
     logging: *default-logging
     environment:
       - CONFIG_SERVER_URL=http://config-server:8888
-      - EUREKA_URL=http://discovery-server:8761/eureka/
+      - CONFIG_SERVER_USERNAME=${CONFIG_SERVER_USERNAME:-}
+      - CONFIG_SERVER_PASSWORD=${CONFIG_SERVER_PASSWORD:-}
+      - EUREKA_URL=${EUREKA_URL:-http://discovery-server:8761/eureka/}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - JWT_SECRET=${JWT_SECRET:-}
       - JWT_ISSUER=${JWT_ISSUER:-clucky-identity}
@@ -164,7 +170,9 @@ services:
     logging: *default-logging
     environment:
       CONFIG_SERVER_URL: http://config-server:8888
-      EUREKA_URL: http://discovery-server:8761/eureka/
+      CONFIG_SERVER_USERNAME: ${CONFIG_SERVER_USERNAME:-}
+      CONFIG_SERVER_PASSWORD: ${CONFIG_SERVER_PASSWORD:-}
+      EUREKA_URL: ${EUREKA_URL:-http://discovery-server:8761/eureka/}
       POSTGRES_HOST: postgres
       POSTGRES_USER: ${POSTGRES_USER:-clucky}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}

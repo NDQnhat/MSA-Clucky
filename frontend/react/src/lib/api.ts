@@ -231,7 +231,7 @@ export interface AdminUser {
 
 export const usersApi = {
   list: (
-    params?: { role?: string; storeId?: number; keyword?: string },
+    params?: { role?: string; storeId?: number; keyword?: string; page?: number; size?: number },
     signal?: AbortSignal
   ) =>
     api

@@ -21,14 +21,22 @@ class _HtmlStripper(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self._parts: list[str] = []
+        self._ignored_depth = 0
 
     def handle_data(self, data: str) -> None:
-        if data:
+        if data and self._ignored_depth == 0:
             self._parts.append(data)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
-        if tag in {"p", "br", "li", "h1", "h2", "h3", "h4", "div", "tr"}:
+        if tag in {"script", "style"}:
+            self._ignored_depth += 1
+            return
+        if self._ignored_depth == 0 and tag in {"p", "br", "li", "h1", "h2", "h3", "h4", "div", "tr"}:
             self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"script", "style"} and self._ignored_depth > 0:
+            self._ignored_depth -= 1
 
     def text(self) -> str:
         lines = [" ".join(line.split()) for line in "".join(self._parts).splitlines()]
@@ -402,7 +410,8 @@ async def _collect_menu_docs(skipped: list[str]) -> list[dict[str, Any]]:
                         "metadata": {"productId": p.get("id"), "slug": p.get("slug"), "tags": p.get("tags") or []},
                     })
             except Exception as exc:
-                skipped.append(f"catalog_products_{lang}: {exc}")
+                logger.warning("Failed to fetch catalog products (%s): %s", lang, exc)
+                skipped.append(f"catalog_products_{lang}: {type(exc).__name__}")
 
             try:
                 combo_resp = await client.get(
@@ -437,7 +446,8 @@ async def _collect_menu_docs(skipped: list[str]) -> list[dict[str, Any]]:
                         "metadata": {"comboId": c.get("id"), "slug": f"combo-{c.get('id')}"},
                     })
             except Exception as exc:
-                skipped.append(f"catalog_combos_{lang}: {exc}")
+                logger.warning("Failed to fetch catalog combos (%s): %s", lang, exc)
+                skipped.append(f"catalog_combos_{lang}: {type(exc).__name__}")
     return docs
 
 
@@ -468,57 +478,90 @@ async def _collect_legal_docs(skipped: list[str]) -> list[dict[str, Any]]:
                             "metadata": {"version": payload.get("version"), "publishedAt": payload.get("publishedAt")},
                         })
             except Exception as exc:
-                skipped.append(f"legal_{doc_type}: {exc}")
+                logger.warning("Failed to fetch legal doc (%s): %s", doc_type, exc)
+                skipped.append(f"legal_{doc_type}: {type(exc).__name__}")
     return docs
 
 
+def is_reindex_running() -> bool:
+    return _REINDEX_LOCK.locked()
+
+
 async def run_reindex(force: bool = False) -> ReindexResponse:
-    skipped: list[str] = []
-    all_docs: list[dict[str, Any]] = []
-    all_docs.extend(await _collect_knowledge_base_docs())
-    menu_docs = await _collect_menu_docs(skipped)
-    all_docs.extend(menu_docs)
-    all_docs.extend(await _collect_legal_docs(skipped))
+    async with _REINDEX_LOCK:
+        skipped: list[str] = []
+        all_docs: list[dict[str, Any]] = []
+        kb_docs = await _collect_knowledge_base_docs()
+        all_docs.extend(kb_docs)
+        menu_docs = await _collect_menu_docs(skipped)
+        all_docs.extend(menu_docs)
+        legal_docs = await _collect_legal_docs(skipped)
+        all_docs.extend(legal_docs)
 
-    docs_indexed = 0
-    chunks_indexed = 0
-    embeddings_generated = 0
+        docs_indexed = 0
+        chunks_indexed = 0
+        embeddings_generated = 0
 
-    for doc in all_docs:
-        updated, chunks_count, emb_count = await _index_single_document(
-            source_type=doc["source_type"],
-            source_id=doc["source_id"],
-            lang=doc["lang"],
-            title=doc["title"],
-            body=doc["body"],
-            metadata=doc["metadata"],
-            force=force,
+        for doc in all_docs:
+            updated, chunks_count, emb_count, skip_reason = await _index_single_document(
+                source_type=doc["source_type"],
+                source_id=doc["source_id"],
+                lang=doc["lang"],
+                title=doc["title"],
+                body=doc["body"],
+                metadata=doc["metadata"],
+                force=force,
+            )
+            if skip_reason:
+                skipped.append(skip_reason)
+            if updated:
+                docs_indexed += 1
+                chunks_indexed += chunks_count
+                embeddings_generated += emb_count
+
+        if kb_docs:
+            active_kb_keys = {(d["source_type"], d["source_id"], d["lang"]) for d in kb_docs}
+            pruned_kb = await asyncio.to_thread(_prune_stale_docs_sync, ("KNOWLEDGE_BASE",), active_kb_keys)
+            if pruned_kb:
+                logger.info("Pruned %d stale knowledge-base RAG documents.", pruned_kb)
+
+        if menu_docs and not any(s.startswith("catalog_") for s in skipped):
+            active_menu_keys = {(d["source_type"], d["source_id"], d["lang"]) for d in menu_docs}
+            pruned = await asyncio.to_thread(_prune_stale_menu_docs_sync, active_menu_keys)
+            if pruned:
+                logger.info("Pruned %d stale menu RAG documents.", pruned)
+
+        for doc_type in ("TERMS_OF_SERVICE", "PRIVACY_POLICY"):
+            doc_skipped = any(
+                s.startswith(f"legal_{doc_type}:") and not s.endswith("not_published")
+                for s in skipped
+            )
+            if not doc_skipped:
+                active_legal_keys = {
+                    (d["source_type"], d["source_id"], d["lang"])
+                    for d in legal_docs
+                    if d["source_id"] == doc_type
+                }
+                pruned_legal = await asyncio.to_thread(
+                    _prune_stale_docs_sync, ("LEGAL",), active_legal_keys, doc_type
+                )
+                if pruned_legal:
+                    logger.info("Pruned %d stale legal RAG documents for %s.", pruned_legal, doc_type)
+
+        if skipped:
+            logger.warning("Reindex skipped reasons (%d): %s", len(skipped), "; ".join(skipped))
+
+        logger.info(
+            "Reindex complete: docs=%d chunks=%d embeddings=%d skipped=%d",
+            docs_indexed,
+            chunks_indexed,
+            embeddings_generated,
+            len(skipped),
         )
-        if updated:
-            docs_indexed += 1
-            chunks_indexed += chunks_count
-            embeddings_generated += emb_count
-
-    if menu_docs and not any(s.startswith("catalog_") for s in skipped):
-        active_menu_keys = {(d["source_type"], d["source_id"], d["lang"]) for d in menu_docs}
-        pruned = await asyncio.to_thread(_prune_stale_menu_docs_sync, active_menu_keys)
-        if pruned:
-            logger.info("Pruned %d stale menu RAG documents.", pruned)
-
-    if skipped:
-        logger.warning("Reindex skipped reasons (%d): %s", len(skipped), "; ".join(skipped))
-
-    logger.info(
-        "Reindex complete: docs=%d chunks=%d embeddings=%d skipped=%d",
-        docs_indexed,
-        chunks_indexed,
-        embeddings_generated,
-        len(skipped),
-    )
-    return ReindexResponse(
-        status="OK",
-        documentsIndexed=docs_indexed,
-        chunksIndexed=chunks_indexed,
-        embeddingsGenerated=embeddings_generated,
-        skippedReasons=skipped,
-    )
+        return ReindexResponse(
+            status="OK",
+            documentsIndexed=docs_indexed,
+            chunksIndexed=chunks_indexed,
+            embeddingsGenerated=embeddings_generated,
+            skippedReasons=skipped,
+        )

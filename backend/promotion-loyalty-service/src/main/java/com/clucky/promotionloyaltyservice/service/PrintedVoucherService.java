@@ -93,6 +93,10 @@ public class PrintedVoucherService {
         this.audit = audit;
         this.stores = stores;
         this.pdfExport = pdfExport;
+        if (hmacKey == null || hmacKey.isBlank() || encryptionKey == null || encryptionKey.isBlank()) {
+            org.slf4j.LoggerFactory.getLogger(PrintedVoucherService.class)
+                    .warn("event=security_key_fallback key=CLUCKY_VOUCHER_KEYS fallback=JWT_SECRET");
+        }
         this.hmacKey = hmacKey == null || hmacKey.isBlank()
                 ? derivedKey(jwtSecret, "clucky-printed-voucher-hmac-v1") : hmacKey;
         this.encryptionKey = encryptionKey == null || encryptionKey.isBlank()
@@ -1127,7 +1131,7 @@ public class PrintedVoucherService {
             if (campaign == null) continue;
             int expiredCount = jdbc.update("""
                     UPDATE promotion_service.printed_voucher_instances
-                    SET state = 'EXPIRED', updated_at = now()
+                    SET state = 'EXPIRED', version = version + 1
                     WHERE campaign_id = ? AND state = 'ISSUED' AND expires_at < now()
                     """, campaignId);
             if (expiredCount > 0) {

@@ -10,7 +10,7 @@ from app.llm.orchestrator import (
     load_history,
     validate_session_identifier,
 )
-from app.rag.indexer import run_reindex
+from app.rag.indexer import is_reindex_running, run_reindex
 from app.schemas import ChatRequest, ChatResponse, HistoryResponse, Locale, ReindexResponse
 from app.security.auth import Actor, redis_health, require_admin_actor, resolve_optional_actor
 from app.security.rate_limit import enforce_rate_limit
@@ -138,7 +138,16 @@ async def delete_history(
 
 @router.post("/admin/reindex", response_model=ReindexResponse)
 async def admin_reindex(
+    request: Request,
     force: bool = Query(default=False),
-    _: Actor = Depends(require_admin_actor),
+    actor: Actor = Depends(require_admin_actor),
+    x_clucky_client_ip: Optional[str] = Header(default=None),
 ) -> ReindexResponse:
+    rate_limit_key = _resolve_rate_limit_key(request, x_clucky_client_ip)
+    await enforce_rate_limit(actor, rate_limit_key)
+    if is_reindex_running():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Reindex already in progress",
+        )
     return await run_reindex(force=force)

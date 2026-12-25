@@ -18,3 +18,8 @@ management:
     web:
       exposure:
         include: health,info
+clucky:
+  security:
+    config-server:
+      username: ${CONFIG_SERVER_USERNAME:}
+      password: ${CONFIG_SERVER_PASSWORD:}

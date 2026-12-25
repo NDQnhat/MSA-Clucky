@@ -70,6 +70,10 @@ public class OtpService {
                 : jwtSettings.secret().getBytes(StandardCharsets.UTF_8);
         this.verifierKey = (otpSecret != null && !otpSecret.isBlank())
                 ? otpSecret.getBytes(StandardCharsets.UTF_8) : this.legacyJwtKey;
+        if (otpSecret == null || otpSecret.isBlank()) {
+            org.slf4j.LoggerFactory.getLogger(OtpService.class)
+                    .warn("event=security_key_fallback key=OTP_HMAC_SECRET fallback=JWT_SECRET");
+        }
         this.previousVerifierKey = (previousOtpSecret != null && !previousOtpSecret.isBlank())
                 ? previousOtpSecret.getBytes(StandardCharsets.UTF_8) : null;
         if (this.verifierKey.length < 32) {

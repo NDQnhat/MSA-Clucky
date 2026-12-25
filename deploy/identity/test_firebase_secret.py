@@ -23,8 +23,8 @@ class FirebaseSecretTest(unittest.TestCase):
             self.assertEqual(json.loads(target.read_text()), credential)
             self.assertIn("FIREBASE_PROJECT_ID=clucky-test", (directory / "firebase.env").read_text())
             if os.name == "posix":
-                self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
-                self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(directory.stat().st_mode & 0o777, 0o711)
+                self.assertIn(target.stat().st_mode & 0o777, (0o640, 0o644))
                 self.assertEqual((directory / "firebase.env").stat().st_mode & 0o777, 0o600)
             for invalid in ("not-json", "[]", json.dumps({**credential, "project_id": "another-project"}),
                             json.dumps({**credential, "token_uri": "https://untrusted.example/token"})):
