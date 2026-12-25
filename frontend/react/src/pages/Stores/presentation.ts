@@ -1,6 +1,6 @@
 import i18n from "../../i18n/index.ts";
 import dayjs from 'dayjs';
-import { matchesBilingualSearch, type BilingualValue } from '../../lib/bilingual';
+import { matchesBilingualSearch, type BilingualValue } from '../../lib/bilingual.ts';
 
 export function storeTime(value: string | null | undefined) {
   if (!value || !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value)) return null;

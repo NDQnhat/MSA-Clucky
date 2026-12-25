@@ -57,7 +57,7 @@ class CheckoutRegressionTest {
         when(shipping.calculateShippingFee(eq("DELIVERY"), eq(1L), any(), any())).thenReturn(
                 new ShippingClient.ShippingFeeResult(true, BigDecimal.valueOf(10_000), "OK", 1.0,
                         BigDecimal.TEN, 1L));
-        when(promotion.validateVoucher(isNull(), eq(voucherInstanceId), eq(1L), eq(BigDecimal.valueOf(17_000))))
+        when(promotion.validateVoucher(isNull(), eq(voucherInstanceId), eq(1L), eq(BigDecimal.valueOf(17_000)), eq("WEB")))
                 .thenReturn(new PromotionClient.VoucherResult(true, null, BigDecimal.valueOf(1_000), voucherInstanceId, 41L, 2L),
                         new PromotionClient.VoucherResult(true, null, BigDecimal.valueOf(17_000), voucherInstanceId, 41L, 2L));
         when(loyalty.preview(18, BigDecimal.valueOf(16_000))).thenReturn(
@@ -109,7 +109,7 @@ class CheckoutRegressionTest {
                 BigDecimal.valueOf(100), List.of(), java.util.Map.of(1L, 1L)));
         when(shipping.calculateShippingFee(anyString(), anyLong(), any(), any())).thenReturn(
                 new ShippingClient.ShippingFeeResult(true, BigDecimal.ZERO, "PICKUP", null, null, null));
-        when(promotion.validateVoucher(isNull(), eq(voucherInstanceId), eq(1L), eq(BigDecimal.valueOf(100))))
+        when(promotion.validateVoucher(isNull(), eq(voucherInstanceId), eq(1L), eq(BigDecimal.valueOf(100)), eq("WEB")))
                 .thenReturn(new PromotionClient.VoucherResult(true, null, BigDecimal.TEN, voucherInstanceId, 41L, 2L));
         when(loyalty.preview(any(), any())).thenReturn(new LoyaltyClient.Quote(1, 0, 0, BigDecimal.ZERO, 0, "MEMBER", BigDecimal.valueOf(5)));
         when(orders.save(any())).thenAnswer(call -> {
@@ -162,7 +162,7 @@ class CheckoutRegressionTest {
                 BigDecimal.valueOf(100), List.of(), java.util.Map.of(1L, 1L)));
         when(shipping.calculateShippingFee(anyString(), anyLong(), any(), any())).thenReturn(
                 new ShippingClient.ShippingFeeResult(true, BigDecimal.ZERO, "PICKUP", null, null, null));
-        when(promotion.validateVoucher(any(), any(), anyLong(), any())).thenReturn(new PromotionClient.VoucherResult(false, null, BigDecimal.ZERO, null, null, null));
+        when(promotion.validateVoucher(any(), any(), anyLong(), any(), eq("WEB"))).thenReturn(new PromotionClient.VoucherResult(false, null, BigDecimal.ZERO, null, null, null));
         when(loyalty.preview(any(), any())).thenReturn(new LoyaltyClient.Quote(1, 0, 0, BigDecimal.ZERO, 0, "MEMBER", BigDecimal.ZERO));
         when(orders.save(any())).thenAnswer(call -> {
             com.clucky.cartorderservice.entity.Order order = call.getArgument(0); order.setId(9L); return order;
@@ -197,8 +197,8 @@ class CheckoutRegressionTest {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         PromotionClient client = new PromotionClient(builder.build(), "http://promotion");
-        server.expect(requestTo("http://promotion/api/promotions/vouchers/validate"))
-                .andExpect(content().json("{\"code\":\"SAVE\",\"storeId\":1,\"orderAmount\":100000,\"voucherInstanceId\":null}", true))
+        server.expect(requestTo("http://promotion/api/promotions/vouchers/validate?lang=vi"))
+                .andExpect(content().json("{\"code\":\"SAVE\",\"storeId\":1,\"orderAmount\":100000,\"voucherInstanceId\":null,\"channel\":null}", true))
                 .andRespond(withSuccess("{\"valid\":true,\"discountAmount\":20000}", MediaType.APPLICATION_JSON));
         assertEquals(new BigDecimal("20000"), client.validateVoucher("save", 1L, new BigDecimal("100000")).discountAmount());
         server.verify();
@@ -221,7 +221,7 @@ class CheckoutRegressionTest {
         when(credential.token()).thenReturn("test-service-token");
         CatalogClient client = new CatalogClient(builder.build(), "http://catalog", credential);
         CartItemDto item = new CartItemDto(1L, null, "Client name", 1, BigDecimal.ONE, List.of(11L), List.of(22L), null, 1L);
-        server.expect(requestTo("http://catalog/api/catalog/internal/validate-items"))
+        server.expect(requestTo("http://catalog/api/catalog/internal/validate-items?lang=vi"))
                 .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-service-token"))
                 .andExpect(jsonPath("$.items[0].optionIds[0]").value(11))
                 .andExpect(jsonPath("$.items[0].toppingIds[0]").value(22))
@@ -247,7 +247,7 @@ class CheckoutRegressionTest {
                 new CatalogClient.CatalogValidationResponse(true, true, null, BigDecimal.TEN, List.of(), java.util.Map.of(1L, 1L)));
         when(shipping.calculateShippingFee(anyString(), anyLong(), any(), any()))
                 .thenReturn(new ShippingClient.ShippingFeeResult(true, BigDecimal.ZERO, "PICKUP", null, null, null));
-        when(promotion.validateVoucher(isNull(), eq(voucherInstanceId), eq(1L), eq(BigDecimal.TEN)))
+        when(promotion.validateVoucher(isNull(), eq(voucherInstanceId), eq(1L), eq(BigDecimal.TEN), eq("WEB")))
                 .thenReturn(new PromotionClient.VoucherResult(false, "Expired", BigDecimal.ZERO));
         OrderService service = new OrderService(orders, mock(OrderItemRepository.class), mock(OrderStatusHistoryRepository.class),
                 carts, mock(AccessGuard.class), new ObjectMapper(), mock(OrderEventPublisher.class), catalog, promotion, shipping, mock(LoyaltyClient.class),

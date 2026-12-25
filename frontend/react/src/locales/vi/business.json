@@ -1230,7 +1230,20 @@
     "cashTenderedLabel": "Khách đưa",
     "exactCash": "Đủ tiền",
     "cashChangeLabel": "Tiền trả lại",
-    "qrAfterCreation": "Mã chuyển khoản sẽ hiển thị sau khi tạo đơn."
+    "qrAfterCreation": "Mã chuyển khoản sẽ hiển thị sau khi tạo đơn.",
+    "bestSellerBadge": "Bán chạy",
+    "comboSaveBadge": "Combo Tiết Kiệm",
+    "dineInBtn": "ĂN TẠI QUÁN",
+    "takeAwayBtn": "MANG VỀ",
+    "decreaseOne": "Giảm 1",
+    "increaseOne": "Tăng 1",
+    "removeItem": "Xóa món này khỏi giỏ",
+    "cashBtn": "TIỀN MẶT",
+    "splitBtn": "KẾT HỢP",
+    "optionsTitle": "Tùy chọn: {{name}}",
+    "quantityLabel": "Số lượng:",
+    "lineTotalLabel": "Thành tiền:",
+    "addToCart": "Thêm vào giỏ hàng"
   },
   "counterLoyalty": {
     "title": "Tích / dùng điểm",
@@ -1290,20 +1303,7 @@
     "pointsDiscount": "Giảm từ điểm",
     "pointsToEarn": "Điểm sẽ nhận khi hoàn tất",
     "totalDue": "TỔNG THANH TOÁN",
-    "awaitingQuote": "Đang tính…",
-    "bestSellerBadge": "Bán chạy",
-    "comboSaveBadge": "Combo Tiết Kiệm",
-    "dineInBtn": "ĂN TẠI QUÁN",
-    "takeAwayBtn": "MANG VỀ",
-    "decreaseOne": "Giảm 1",
-    "increaseOne": "Tăng 1",
-    "removeItem": "Xóa món này khỏi giỏ",
-    "cashBtn": "TIỀN MẶT",
-    "splitBtn": "KẾT HỢP",
-    "optionsTitle": "Tùy chọn: {{name}}",
-    "quantityLabel": "Số lượng:",
-    "lineTotalLabel": "Thành tiền:",
-    "addToCart": "Thêm vào giỏ hàng"
+    "awaitingQuote": "Đang tính…"
   },
   "counterPayment": {
     "methodLockedAfterQr": "Mã QR đã phát hành cho đơn này. Phương thức thanh toán được giữ cố định để tránh ghi nhận tiền hai lần.",

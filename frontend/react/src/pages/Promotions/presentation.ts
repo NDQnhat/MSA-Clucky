@@ -1,6 +1,6 @@
 import type { AdminVoucher } from '../../types/promotion';
-import type { LocalizedText } from '../../lib/bilingual';
-import { pickLocalized } from '../../lib/bilingual';
+import type { LocalizedText } from '../../lib/bilingual.ts';
+import { pickLocalized } from '../../lib/bilingual.ts';
 
 const statusColors: Record<string, string> = {
   ACTIVE: 'success', UPCOMING: 'processing', EXPIRED: 'default', EXHAUSTED: 'error',

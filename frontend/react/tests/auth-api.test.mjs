@@ -27,11 +27,14 @@ function load(handler) {
     vm.runInNewContext(outputText, { ...context, module, exports: module.exports, require });
     return module.exports;
   }
-  const session = compile('../src/lib/session.ts');
+  const session = compile('../src/lib/session.ts', name => {
+    if (name === '../i18n/locale') return { getBrowserLocale: () => 'vi' };
+    throw new Error(`Unexpected import: ${name}`);
+  });
   const exports = compile('../src/lib/api.ts', name => {
     if (name === 'axios') return axios;
     if (name === './session') return session;
-    if (name === '../i18n/core') return { getBrowserLocale: () => 'vi', getErrorMessage: () => '' };
+    if (name === '../i18n/core') return { getBrowserLocale: () => 'vi', getErrorMessage: () => '', getTranslator: () => (key) => key };
     throw new Error(`Unexpected import: ${name}`);
   });
   return { ...exports, requests, session };

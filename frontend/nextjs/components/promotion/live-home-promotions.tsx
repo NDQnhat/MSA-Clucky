@@ -49,6 +49,8 @@ export function LiveHomePromotions({
   }, [locale]);
 
   useEffect(() => {
+    void refreshBanners(true);
+
     const handleFocus = () => {
       void refreshBanners();
     };

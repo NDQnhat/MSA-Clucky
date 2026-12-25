@@ -56,7 +56,11 @@ class MailTemplateManagementServiceTest {
                         && value.contains("{{action}}")
                         && value.contains("{{details}}")
                         && !value.contains("<script")
-                        && !value.contains("onload=")), eq(99L));
+                        && !value.contains("onload=")),
+                argThat((String json) -> json.contains("Đơn {{orderCode}}")),
+                argThat((String json) -> json.contains("Chào {{customerName}}")),
+                argThat((String json) -> json.contains("<!doctype html>") && !json.contains("<script")),
+                eq(99L));
         var preview = service.preview(key, "Đơn {{orderCode}}", "Chào {{customerName}}", submitted);
         assertTrue(preview.html().contains("<head>"));
         assertTrue(preview.html().contains("CL-2026-0012"));

@@ -287,8 +287,10 @@ public class EmailSenderService {
             if (cause instanceof java.net.ConnectException || cause instanceof java.net.UnknownHostException) {
                 return "SMTP_CONNECT_FAILED";
             }
-            if (cause instanceof java.net.SocketTimeoutException
-                    || cause instanceof javax.net.ssl.SSLException
+            if (cause instanceof java.net.SocketTimeoutException) {
+                return "SMTP_OUTCOME_UNKNOWN";
+            }
+            if (cause instanceof javax.net.ssl.SSLException
                     || cause instanceof java.net.SocketException) {
                 return "SMTP_TRANSIENT_FAILED";
             }

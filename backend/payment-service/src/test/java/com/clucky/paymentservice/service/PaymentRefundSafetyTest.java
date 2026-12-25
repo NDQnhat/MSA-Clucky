@@ -23,7 +23,7 @@ class PaymentRefundSafetyTest {
     private final PaymentRefundService service = new PaymentRefundService(jdbc, reservations);
 
     private void receipts(BigDecimal received) {
-        when(jdbc.queryForList(startsWith("SELECT id,amount,method,status"), eq(2L))).thenReturn(List.of(Map.of(
+        when(jdbc.queryForList(startsWith("SELECT id,amount,counter_cash_amount,pos_order,method,status"), eq(2L))).thenReturn(List.of(Map.of(
                 "id", 1L, "amount", BigDecimal.valueOf(100), "method", "BANK_TRANSFER", "status", "PAID", "order_code", "CLU-2")));
         when(jdbc.queryForObject(contains("sum(receipt.amount)"), eq(BigDecimal.class), eq(2L), eq(2L), eq(2L), eq(2L))).thenReturn(received);
         when(reservations.findActiveByOrderId(2L)).thenReturn(List.of());
@@ -36,12 +36,13 @@ class PaymentRefundSafetyTest {
     }
 
     @Test
-    void partialReceiptsAreDeferredAndExcessIsNeverRefundable() {
+    void partialReceiptsAndExcessAreRefundableUpToVerifiedReceivedMinusHeld() {
         receipts(BigDecimal.valueOf(99));
-        assertFalse(service.getEligibleRefund(2L, BigDecimal.valueOf(100)).eligible());
+        assertTrue(service.getEligibleRefund(2L, BigDecimal.valueOf(100)).eligible());
+        assertEquals(BigDecimal.valueOf(99), service.getEligibleRefund(2L, BigDecimal.valueOf(100)).refundableAmount());
         receipts(BigDecimal.valueOf(120));
-        assertEquals(BigDecimal.valueOf(100), service.getEligibleRefund(2L, BigDecimal.valueOf(100)).refundableAmount());
-        var held = new RefundReservation(); held.setAmount(BigDecimal.valueOf(100));
+        assertEquals(BigDecimal.valueOf(120), service.getEligibleRefund(2L, BigDecimal.valueOf(100)).refundableAmount());
+        var held = new RefundReservation(); held.setAmount(BigDecimal.valueOf(120));
         when(reservations.findActiveByOrderId(2L)).thenReturn(List.of(held));
         assertFalse(service.getEligibleRefund(2L, BigDecimal.valueOf(100)).eligible());
     }

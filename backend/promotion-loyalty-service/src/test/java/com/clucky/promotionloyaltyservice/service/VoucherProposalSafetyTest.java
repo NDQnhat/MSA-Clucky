@@ -48,12 +48,12 @@ class VoucherProposalSafetyTest {
     @Test
     void managementReadsRequireJwtRoleAndOwnStore() {
         var controller = new VoucherController(service);
-        assertThrows(RuntimeException.class, () -> controller.getVouchers(null, null, null, null));
+        assertThrows(RuntimeException.class, () -> controller.getVouchers(null, null, null, null, null, null));
         actor("CUSTOMER", null);
-        assertThrows(ApiException.class, () -> controller.getVouchers(null, null, null, null));
+        assertThrows(ApiException.class, () -> controller.getVouchers(null, null, null, null, null, null));
         actor("STORE_MANAGER", 2L);
-        assertThrows(ApiException.class, () -> controller.getVouchers(null, 3L, null, null));
-        controller.getVouchers(VoucherScope.ALL, null, null, null);
+        assertThrows(ApiException.class, () -> controller.getVouchers(null, 3L, null, null, null, null));
+        controller.getVouchers(VoucherScope.ALL, null, null, null, null, null);
         // Manager's store visibility is enforced after campaign discovery:
         // PERSONAL campaigns can target multiple stores.
         verify(repository).findWithFilters(null, null, null, null);
@@ -191,9 +191,9 @@ class VoucherProposalSafetyTest {
         when(repository.findById(12L)).thenReturn(Optional.of(voucher));
         var controller = new VoucherController(service);
         actor("STORE_MANAGER", 2L);
-        assertEquals(rejected.getRejectionReason(), controller.getVoucherById(12L).getBody().getRejectionReason());
+        assertEquals(rejected.getRejectionReason(), controller.getVoucherById(12L, null, null).getBody().getRejectionReason());
         actor("STORE_MANAGER", 3L);
-        assertThrows(ApiException.class, () -> controller.getVoucherById(12L));
+        assertThrows(ApiException.class, () -> controller.getVoucherById(12L, null, null));
     }
 
     @Test

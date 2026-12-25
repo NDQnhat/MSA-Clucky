@@ -94,7 +94,10 @@ class AdminNotificationOperationsTest {
                 .put("body", "Do not copy customer private details");
         consume("order.created", "cart-order-service", "order-event", payload);
         verify(jdbc).update(contains("admin_notifications"), eq("order.created:42"), eq("order-event"), eq("trace"),
-                eq("Đơn hàng #42 vừa được tạo tại chi nhánh #3."), eq(42L), eq(3L));
+                argThat((String title) -> title.contains("Đơn hàng mới") && title.contains("New Order")),
+                argThat((String content) -> content.contains("Đơn hàng #42 vừa được tạo tại chi nhánh #3.")
+                        && content.contains("Order #42 was placed at branch #3.")),
+                eq(42L), eq(3L));
         verifyNoInteractions(sender);
         verify(contacts).verifiedEmail(7L);
     }

@@ -36,7 +36,7 @@ class AdminOriginRegressionTest {
                 .header(HttpHeaders.AUTHORIZATION, "Bearer admin"))
                 .andExpect(status().isOk())
                 .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
-        verify(stores).getAllStores(false);
+        verify(stores).getAllStores(false, "vi");
     }
 
     @Test

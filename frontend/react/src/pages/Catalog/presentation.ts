@@ -1,4 +1,4 @@
-import { matchesBilingualSearch, type BilingualValue } from '../../lib/bilingual';
+import { matchesBilingualSearch, type BilingualValue } from '../../lib/bilingual.ts';
 
 export function matchesCatalogSearch(values: BilingualValue[], query: string) {
   return matchesBilingualSearch(query, ...values);

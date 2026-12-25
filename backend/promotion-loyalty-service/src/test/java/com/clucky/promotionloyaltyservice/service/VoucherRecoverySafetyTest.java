@@ -18,7 +18,7 @@ class VoucherRecoverySafetyTest {
     void transport404CannotReleaseAReservationButAuthoritativeMissingCan() {
         var loyalty = mock(LoyaltyService.class);
         var vouchers = mock(VoucherReservationService.class);
-        when(loyalty.pending()).thenReturn(List.of(new LoyaltyService.PendingOrder(8, 7L)));
+        when(loyalty.pending()).thenReturn(List.of(new LoyaltyService.PendingOrder(8, 7L, false)));
         var builder = RestClient.builder();
         var server = MockRestServiceServer.bindTo(builder).build();
         server.expect(requestTo("http://orders/internal/loyalty/orders/8"))

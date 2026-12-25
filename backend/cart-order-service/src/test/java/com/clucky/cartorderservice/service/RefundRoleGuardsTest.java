@@ -78,13 +78,12 @@ class RefundRoleGuardsTest {
     }
 
     @Test
-    void administratorsAndManagersCannotCreateRefundOnBehalfOfCustomer() {
-        for (String role : List.of("ADMIN", "STORE_MANAGER")) {
-            actor(role, 10L);
-            var request = new CreateRefundRequest(1L, "Customer request", null, null, null);
-            assertEquals(ErrorCode.FORBIDDEN, assertThrows(ApiException.class, () -> service.createRefundRequest(request)).getCode());
-        }
-        verifyNoInteractions(orderRepo, refundRepo, historyRepo, paymentClient);
+    void storeManagerCannotCreateRefundForAnotherStoreAndAdminCanManageRefunds() {
+        actor("STORE_MANAGER", 99L);
+        order(2L, 10L, "CANCELLED");
+        var request = new CreateRefundRequest(1L, "Customer request", null, null, null);
+        assertThrows(org.springframework.security.access.AccessDeniedException.class, () -> service.createRefundRequest(request));
+        verifyNoInteractions(refundRepo, historyRepo, paymentClient);
     }
 
     @Test

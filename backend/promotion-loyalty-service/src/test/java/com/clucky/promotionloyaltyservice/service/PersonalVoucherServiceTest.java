@@ -54,7 +54,7 @@ class PersonalVoucherServiceTest {
                 List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"))));
 
         var controller = new VoucherController(mock(VoucherService.class), service);
-        var error = assertThrows(ApiException.class, () -> controller.claim(42L));
+        var error = assertThrows(ApiException.class, () -> controller.claim(42L, null, null));
         assertEquals(ErrorCode.VOUCHER_NOT_FOUND, error.getCode());
         verify(campaigns).findByIdWithLock(42L);
         verifyNoInteractions(jdbc, audit);

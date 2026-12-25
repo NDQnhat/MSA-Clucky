@@ -91,7 +91,7 @@ class ReviewModerationTest {
         service.hideReview(1L, null);
         assertEquals(ReviewStatus.HIDDEN, review.getStatus());
         verify(audit, times(1)).record(new CurrentActor(9L, Role.ADMIN, null), 2L, "HIDE_REVIEW", 1L,
-                Map.of("status", "VISIBLE"), Map.of("status", "HIDDEN"));
+                Map.of("status", "VISIBLE"), Map.of("status", "HIDDEN", "reason", "Free text must not enter audit"));
         verifyNoMoreInteractions(audit);
     }
 
@@ -147,7 +147,8 @@ class ReviewModerationTest {
         authenticate("STORE_MANAGER", 2L);
         RestTemplate template = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.bindTo(template).build();
-        RestOrderServiceClient client = new RestOrderServiceClient(template);
+        RestOrderServiceClient client = new RestOrderServiceClient(template,
+                mock(com.clucky.reviewreportservice.service.InternalServiceCredential.class));
         String url = "http://cart-order-service/api/internal/orders/10/store";
         server.expect(requestTo(url)).andExpect(header("Authorization", "Bearer test-token"))
                 .andRespond(withSuccess("{\"orderId\":10,\"storeId\":2}", MediaType.APPLICATION_JSON));
@@ -220,7 +221,7 @@ class ReviewModerationTest {
         assertNotNull(review.getDeletedAt());
         verify(reviews, never()).delete(any(Review.class));
         verify(audit, times(1)).record(new CurrentActor(9L, Role.ADMIN, null), 2L, "SOFT_DELETE_REVIEW", 1L,
-                Map.of("status", "VISIBLE"), Map.of("status", "DELETED"));
+                Map.of("status", "VISIBLE"), Map.of("status", "DELETED", "reason", "Policy violation"));
 
         service.softDeleteReview(1L);
         verifyNoMoreInteractions(audit);

@@ -198,7 +198,7 @@ export const IncomingTransfersPage: React.FC = () => {
       setFetchError(errors.length > 0 ? errors.join(" · ") : "");
     } catch (err) {
       if (revision !== loadRevisionRef.current) return;
-      console.warn("Lỗi tải dữ liệu payment từ backend:", err);
+      console.warn("Failed to load payment data from backend:", err);
       setFetchError(getErrorMessage(err));
     } finally {
       if (revision === loadRevisionRef.current) setIsLoading(false);

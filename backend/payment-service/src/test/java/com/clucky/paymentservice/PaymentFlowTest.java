@@ -33,6 +33,7 @@ class PaymentFlowTest {
         when(row.getBigDecimal("amount")).thenReturn(new BigDecimal("100000"));
         when(row.getBigDecimal("received_amount")).thenReturn(new BigDecimal("40000"));
         when(row.getString("status")).thenReturn("PENDING");
+        when(row.getBoolean("live_payment")).thenReturn(true);
         when(row.getTimestamp("expires_at")).thenReturn(Timestamp.from(Instant.now().plusSeconds(600)));
         doAnswer(invocation -> {
             RowMapper<?> rows = invocation.getArgument(1);
@@ -99,7 +100,7 @@ class PaymentFlowTest {
                 "order.payment-resolved", "cart-order-service", Instant.now(), payload);
 
         service.orderEvent(decision);
-        verify(jdbc).update(contains("status='PENDING' AND closed_reason IS NULL"), eq(7L));
+        verify(jdbc).update(contains("status IN ('PENDING','CANCELLED') AND status<>'REFUNDED'"), eq(7L));
         verify(events, never()).toJson(any());
     }
 }

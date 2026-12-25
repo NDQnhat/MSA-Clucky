@@ -71,7 +71,8 @@ class ReviewSafetyTest {
         authenticate("CUSTOMER");
         RestTemplate template = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.bindTo(template).build();
-        RestOrderServiceClient client = new RestOrderServiceClient(template);
+        RestOrderServiceClient client = new RestOrderServiceClient(template,
+                mock(com.clucky.reviewreportservice.service.InternalServiceCredential.class));
         String url = "http://cart-order-service/api/internal/orders/10/verification?customerId=7";
         server.expect(requestTo(url)).andExpect(header("Authorization", "Bearer test-token"))
                 .andRespond(withSuccess("""

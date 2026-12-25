@@ -94,7 +94,19 @@ class ValidationServiceComboSelectionsTest {
     }
 
     @Test
-    void legacyComboWithoutSelectionsDoesNotRequireProductRequiredGroups() {
+    void comboWithoutRequiredOptionsIsRejectedEvenWithoutDynamicSelections() {
+        ValidationDto.Response response = validate(List.of());
+
+        assertFalse(response.isValid());
+        assertTrue(response.getMessage().contains("Thiếu tùy chọn bắt buộc"));
+    }
+
+    @Test
+    void legacyComboWithoutSelectionsSucceedsWhenOnlyFixedOptionIsRequired() {
+        when(options.findByProductIdIn(argThat(ids -> ids != null && ids.contains(10L)))).thenReturn(List.of(
+                fixedOption,
+                new ProductOption(14L, product, "Size", "Large", BigDecimal.valueOf(20000), true)
+        ));
         ValidationDto.Response response = validate(List.of());
 
         assertTrue(response.isValid(), response.getMessage());
@@ -117,6 +129,10 @@ class ValidationServiceComboSelectionsTest {
 
     @Test
     void echoedFixedOptionIsIncludedOnceAndNeverChargedAsAnExtra() {
+        when(options.findByProductIdIn(argThat(ids -> ids != null && ids.contains(10L)))).thenReturn(List.of(
+                fixedOption,
+                new ProductOption(14L, product, "Size", "Large", BigDecimal.valueOf(20000), true)
+        ));
         ValidationDto.Response response = validate(List.of(
                 new ValidationDto.ComboSelectionRequest(100L, List.of(13L), List.of())
         ));
@@ -128,7 +144,11 @@ class ValidationServiceComboSelectionsTest {
     }
 
     @Test
-    void pricesToppingByComponentQuantityAndAllowsToppingWithoutRequiredOptions() {
+    void pricesToppingByComponentQuantityAndAllowsToppingWithoutOptionalExtraGroups() {
+        when(options.findByProductIdIn(argThat(ids -> ids != null && ids.contains(10L)))).thenReturn(List.of(
+                fixedOption,
+                new ProductOption(14L, product, "Size", "Large", BigDecimal.valueOf(20000), true)
+        ));
         ValidationDto.Response response = validate(List.of(
                 new ValidationDto.ComboSelectionRequest(100L, List.of(), List.of(21L))
         ));
@@ -171,6 +191,10 @@ class ValidationServiceComboSelectionsTest {
                 new StoreInventory(2L, store, secondProduct, 15, 0, null)
         ));
 
+        when(options.findByProductIdIn(argThat(ids -> ids != null && ids.contains(10L)))).thenReturn(List.of(
+                fixedOption,
+                new ProductOption(14L, product, "Size", "Large", BigDecimal.valueOf(20000), true)
+        ));
         ValidationDto.ValidateItemRequest standalone = new ValidationDto.ValidateItemRequest();
         standalone.setProductId(20L);
         standalone.setQuantity(2);

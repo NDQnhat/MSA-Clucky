@@ -1230,7 +1230,20 @@
     "cashTenderedLabel": "Customer paid",
     "exactCash": "Exact amount",
     "cashChangeLabel": "Change",
-    "qrAfterCreation": "Transfer QR will appear after the order is created."
+    "qrAfterCreation": "Transfer QR will appear after the order is created.",
+    "bestSellerBadge": "Best seller",
+    "comboSaveBadge": "Value Combo",
+    "dineInBtn": "DINE IN",
+    "takeAwayBtn": "TAKEAWAY",
+    "decreaseOne": "Decrease 1",
+    "increaseOne": "Increase 1",
+    "removeItem": "Remove item from cart",
+    "cashBtn": "CASH",
+    "splitBtn": "SPLIT",
+    "optionsTitle": "Options: {{name}}",
+    "quantityLabel": "Quantity:",
+    "lineTotalLabel": "Subtotal:",
+    "addToCart": "Add to cart"
   },
   "counterLoyalty": {
     "title": "Earn / redeem points",
@@ -1290,20 +1303,7 @@
     "pointsDiscount": "Points discount",
     "pointsToEarn": "Points earned after completion",
     "totalDue": "TOTAL DUE",
-    "awaitingQuote": "Calculating…",
-    "bestSellerBadge": "Best seller",
-    "comboSaveBadge": "Value Combo",
-    "dineInBtn": "DINE IN",
-    "takeAwayBtn": "TAKEAWAY",
-    "decreaseOne": "Decrease 1",
-    "increaseOne": "Increase 1",
-    "removeItem": "Remove item from cart",
-    "cashBtn": "CASH",
-    "splitBtn": "SPLIT",
-    "optionsTitle": "Options: {{name}}",
-    "quantityLabel": "Quantity:",
-    "lineTotalLabel": "Subtotal:",
-    "addToCart": "Add to cart"
+    "awaitingQuote": "Calculating…"
   },
   "counterPayment": {
     "methodLockedAfterQr": "A QR code has been issued for this order. The payment method is locked to prevent recording payment twice.",

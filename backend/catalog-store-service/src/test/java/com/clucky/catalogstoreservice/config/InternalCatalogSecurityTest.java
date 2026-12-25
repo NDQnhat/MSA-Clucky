@@ -39,13 +39,13 @@ class InternalCatalogSecurityTest {
         mvc.perform(post(path).header("Authorization", "Bearer customer")
                 .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
         verifyNoInteractions(validation);
-        when(validation.validateOrderItems(any())).thenReturn(new ValidationDto.Response());
+        when(validation.validateOrderItems(any(), anyString())).thenReturn(new ValidationDto.Response());
         for (String role : new String[]{"INTERNAL_SERVICE", "ADMIN"}) {
             when(decoder.decode(role)).thenReturn(token(role));
             mvc.perform(post(path).header("Authorization", "Bearer " + role)
                     .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk());
         }
-        verify(validation, times(2)).validateOrderItems(any());
+        verify(validation, times(2)).validateOrderItems(any(), anyString());
     }
 
     @Test

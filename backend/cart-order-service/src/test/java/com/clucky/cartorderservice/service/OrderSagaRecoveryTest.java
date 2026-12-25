@@ -73,7 +73,7 @@ class OrderSagaRecoveryTest {
                         BigDecimal.valueOf(100), List.of(validatedItem), Map.of(1L, 1L)));
         when(shipping.calculateShippingFee(anyString(), anyLong(), any(), any())).thenReturn(
                 new ShippingClient.ShippingFeeResult(true, BigDecimal.ZERO, "PICKUP", null, null, null));
-        when(promotion.validateVoucher(any(), any(), anyLong(), any())).thenReturn(
+        when(promotion.validateVoucher(any(), any(), anyLong(), any(), eq("WEB"))).thenReturn(
                 new PromotionClient.VoucherResult(false, null, BigDecimal.ZERO, null, null, null));
         var quote = new LoyaltyClient.Quote(1, 0, 0, BigDecimal.ZERO, 0, "MEMBER", BigDecimal.ZERO);
         when(loyalty.preview(any(), any())).thenReturn(quote);

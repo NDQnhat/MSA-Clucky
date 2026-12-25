@@ -123,15 +123,13 @@ class AdminUserServiceTest {
         when(users.findByIdForUpdate(2L)).thenReturn(Optional.of(legacy));
         when(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM identity_service.branch_accounts WHERE store_id=?)",
                 Boolean.class, 7L)).thenReturn(false);
-        actor(Role.STORE_MANAGER, 7L);
+        actor(Role.ADMIN, null);
         assertEquals("ACTIVE", service.setLocked(2L, false, null).status());
         verify(sessions).revokeAllForUser(2L);
     }
 
     @Test
     void managerCannotMutateOtherBranchOrCustomers() {
-        User staff = user(2L, Role.STAFF);
-        when(users.findByIdForUpdate(2L)).thenReturn(Optional.of(staff));
         actor(Role.STORE_MANAGER, 8L);
         assertEquals(ErrorCode.FORBIDDEN, assertThrows(ApiException.class,
                 () -> service.setLocked(2L, true, null)).getCode());

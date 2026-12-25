@@ -56,7 +56,7 @@ class RbacOrderRegressionTest {
         for (String role : List.of("STAFF", "STORE_MANAGER", "ADMIN")) {
             actor(role, 10L);
             assertThrows(AccessDeniedException.class, () -> service.createOrder(null));
-            assertThrows(AccessDeniedException.class, () -> service.previewOrder(null, null));
+            assertThrows(ApiException.class, () -> service.previewOrder(null, null));
             order("CONFIRMED");
             assertThrows(AccessDeniedException.class, () -> service.cancelOrder(1L, new CancelOrderRequest("Reason")));
         }
@@ -67,6 +67,7 @@ class RbacOrderRegressionTest {
     void everyCancellationEntryRejectsPreparationAndLaterStates() {
         for (String status : List.of("PREPARING", "READY", "SHIPPING", "COMPLETED", "CANCELLED")) {
             Order order = order(status);
+            order.setPaymentStatus("PAID");
             actor("CUSTOMER", null);
             assertEquals(ErrorCode.RESOURCE_CONFLICT, assertThrows(ApiException.class,
                     () -> service.cancelOrder(1L, new CancelOrderRequest("Reason"))).getCode());

@@ -72,6 +72,8 @@ class BranchOwnPasswordChangeTest {
         account.put("password_hash", "hash-old");
         when(jdbc.queryForList("SELECT * FROM identity_service.users WHERE id=? FOR UPDATE", ACTOR_ID))
                 .thenReturn(List.of(account));
+        when(jdbc.queryForList("SELECT status, password_hash FROM identity_service.users WHERE id=?", ACTOR_ID))
+                .thenReturn(List.of(Map.of("status", status, "password_hash", "hash-old")));
     }
 
     @Test
@@ -133,6 +135,8 @@ class BranchOwnPasswordChangeTest {
         challenge.put("used", false);
         when(jdbc.queryForList("SELECT * FROM identity_service.branch_challenges WHERE id=? FOR UPDATE", id))
                 .thenReturn(List.of(challenge));
+        when(jdbc.queryForList("SELECT store_id FROM identity_service.branch_challenges WHERE id=?", id))
+                .thenReturn(List.of(Map.of("store_id", STORE_ID)));
         return id;
     }
 

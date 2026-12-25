@@ -201,7 +201,7 @@ class ReceiptRecoveryAndScopeTest {
         when(jdbc.queryForList(startsWith("SELECT DISTINCT assignment.store_id"), eq(Long.class), any(Object[].class))).thenReturn(List.of(1L, 2L));
         assertTrue(service.receive(input()));
         assertNull(classification()[4]);
-        verify(jdbc).update(startsWith("UPDATE payment_service.bank_transactions SET bank_store_ids"), eq("1,2"), eq(7L));
+        verify(jdbc).update(startsWith("UPDATE payment_service.bank_transactions SET bank_store_ids"), eq("1,2"), eq("RECEIVED_SNAPSHOT"), eq(7L));
     }
 
     @Test
@@ -212,7 +212,7 @@ class ReceiptRecoveryAndScopeTest {
         ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
         verify(jdbc).queryForObject(sql.capture(), eq(Long.class), any(Object[].class));
         assertTrue(sql.getValue().contains("coalesce(receipt.classified_store_id"));
-        assertFalse(sql.getValue().contains("bank_store_ids"));
+        assertTrue(sql.getValue().contains("receipt.bank_store_ids @> ARRAY[?]::bigint[]"));
         assertTrue(sql.getValue().contains("receipt.bank_gateway"));
     }
 

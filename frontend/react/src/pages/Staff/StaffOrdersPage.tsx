@@ -250,7 +250,7 @@ export function StaffOrdersPage() {
       isFirstLoadDoneRef.current = true;
     } catch (err) {
       if (revision !== fetchRevisionRef.current) return;
-      console.warn("Lỗi tải danh sách đơn hàng từ backend cart-order-service:", err);
+      console.warn("Failed to load orders from cart-order-service:", err);
       setFetchError(getErrorMessage(err));
     } finally {
       if (!isSilent && revision === fetchRevisionRef.current) setIsLoading(false);
