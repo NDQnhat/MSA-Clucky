@@ -12,6 +12,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { StatusPill } from '../components/StatusPill';
 import { driverShippingApi } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { getCurrentFix, setTrackedOrderId, startTracking, stopTracking } from '../lib/location';
 import type { AvailableOrderSummary, DriverProfile, DriverShipment } from '../lib/types';
 import { Clucky, formatShortTime, formatVnd } from '../theme/clucky';
@@ -21,6 +22,7 @@ export function OrdersScreen({
 }: {
   onOpenDelivery: (shipment: DriverShipment) => void;
 }) {
+  const { user } = useAuth();
   const [profile, setProfile] = useState<DriverProfile | null>(null);
   const [available, setAvailable] = useState<AvailableOrderSummary[]>([]);
   const [active, setActive] = useState<DriverShipment[]>([]);
@@ -103,13 +105,17 @@ export function OrdersScreen({
   };
 
   const isOnline = profile?.onlineStatus === 'AVAILABLE' || profile?.onlineStatus === 'BUSY';
+  const displayName =
+    profile?.fullName && !/^Tài xế #\d+$/.test(profile.fullName.trim())
+      ? profile.fullName
+      : user?.fullName || profile?.fullName || 'Tài xế Clucky';
 
   return (
     <View style={styles.root}>
       <View style={styles.header}>
         <View style={styles.headerRow}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.hello}>{profile?.fullName || 'Tài xế Clucky'}</Text>
+            <Text style={styles.hello}>{displayName}</Text>
             <Text style={styles.branch}>Chi nhánh #{profile?.storeId ?? '—'} · Đang giao {active.length}/{profile?.maxConcurrentOrders ?? 3}</Text>
           </View>
           <StatusPill value={profile?.onlineStatus || 'OFFLINE'} />

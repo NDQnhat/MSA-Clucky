@@ -52,7 +52,16 @@
           "cameraPermission": "Clucky Driver cần camera để chụp ảnh minh chứng giao hàng."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true,
+            "enableMinifyInReleaseBuilds": false
+          }
+        }
+      ]
     ]
   }
 }
