@@ -4,12 +4,21 @@ import { driverShippingApi } from './api';
 
 export const BACKGROUND_LOCATION_TASK = 'clucky-driver-bg-location';
 
+export type SampleCoords = { lat: number; lng: number; heading?: number | null };
+
 let activeOrderIdRef: number | undefined;
 let foregroundSub: Location.LocationSubscription | null = null;
+let activeSampleListener: ((coords: SampleCoords) => void) | null = null;
+let lastSample: SampleCoords | null = null;
+let trackingGen = 0;
 let lastSentMs = 0;
 
 export function setTrackedOrderId(orderId?: number) {
   activeOrderIdRef = orderId;
+}
+
+export function setSampleListener(listener: ((coords: SampleCoords) => void) | null) {
+  activeSampleListener = listener;
 }
 
 async function sendSample(coords: Location.LocationObjectCoords, timestamp?: number) {
@@ -42,51 +51,145 @@ if (!TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK)) {
   });
 }
 
-export async function getCurrentFix(): Promise<{ lat: number; lng: number } | null> {
+async function ensureForegroundPermission(): Promise<boolean> {
+  const existing = await Location.getForegroundPermissionsAsync();
+  if (existing.status === 'granted') return true;
+  if (!existing.canAskAgain) return false;
+  const requested = await Location.requestForegroundPermissionsAsync();
+  return requested.status === 'granted';
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(null);
+      }
+    }, ms);
+    promise.then(
+      (value) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(null);
+        }
+      },
+    );
+  });
+}
+
+export async function getCurrentFix(timeoutMs = 1500): Promise<{ lat: number; lng: number } | null> {
   try {
-    const perm = await Location.requestForegroundPermissionsAsync();
-    if (perm.status !== 'granted') return null;
-    const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-    return { lat: loc.coords.latitude, lng: loc.coords.longitude };
+    const granted = await ensureForegroundPermission();
+    if (!granted) return null;
+
+    const cached = await withTimeout(
+      Location.getLastKnownPositionAsync({ maxAge: 120_000 }),
+      500,
+    );
+    if (cached?.coords) {
+      const sample: SampleCoords = {
+        lat: cached.coords.latitude,
+        lng: cached.coords.longitude,
+        heading: cached.coords.heading != null && cached.coords.heading >= 0 ? cached.coords.heading : null,
+      };
+      lastSample = sample;
+      return { lat: sample.lat, lng: sample.lng };
+    }
+
+    const loc = await withTimeout(
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+      timeoutMs,
+    );
+    if (!loc?.coords) return null;
+    const sample: SampleCoords = {
+      lat: loc.coords.latitude,
+      lng: loc.coords.longitude,
+      heading: loc.coords.heading != null && loc.coords.heading >= 0 ? loc.coords.heading : null,
+    };
+    lastSample = sample;
+    return { lat: sample.lat, lng: sample.lng };
   } catch {
     return null;
   }
 }
 
 export async function startTracking(
-  onSample?: (coords: { lat: number; lng: number; heading?: number | null }) => void,
+  onSample?: (coords: SampleCoords) => void,
+  options?: { requestBackground?: boolean },
 ): Promise<{ ok: boolean; background: boolean; message?: string }> {
-  const fg = await Location.requestForegroundPermissionsAsync();
-  if (fg.status !== 'granted') {
+  const gen = ++trackingGen;
+  if (onSample !== undefined) {
+    activeSampleListener = onSample;
+    if (lastSample) {
+      onSample(lastSample);
+    }
+  }
+
+  let granted = false;
+  try {
+    granted = await ensureForegroundPermission();
+  } catch {
+    granted = false;
+  }
+  if (gen !== trackingGen) {
+    return { ok: false, background: false };
+  }
+  if (!granted) {
     return { ok: false, background: false, message: 'Vui lòng cấp quyền vị trí để nhận và giao đơn.' };
   }
 
-  if (foregroundSub) {
-    foregroundSub.remove();
-    foregroundSub = null;
+  if (!foregroundSub) {
+    const sub = await Location.watchPositionAsync(
+      {
+        accuracy: Location.Accuracy.High,
+        timeInterval: 3500,
+        distanceInterval: 8,
+      },
+      (loc) => {
+        const sample: SampleCoords = {
+          lat: loc.coords.latitude,
+          lng: loc.coords.longitude,
+          heading: loc.coords.heading != null && loc.coords.heading >= 0 ? loc.coords.heading : null,
+        };
+        lastSample = sample;
+        activeSampleListener?.(sample);
+        void sendSample(loc.coords, loc.timestamp);
+      },
+    );
+    if (gen !== trackingGen) {
+      sub.remove();
+      return { ok: false, background: false };
+    }
+    foregroundSub = sub;
   }
-
-  foregroundSub = await Location.watchPositionAsync(
-    {
-      accuracy: Location.Accuracy.High,
-      timeInterval: 3500,
-      distanceInterval: 8,
-    },
-    (loc) => {
-      onSample?.({
-        lat: loc.coords.latitude,
-        lng: loc.coords.longitude,
-        heading: loc.coords.heading != null && loc.coords.heading >= 0 ? loc.coords.heading : null,
-      });
-      void sendSample(loc.coords, loc.timestamp);
-    },
-  );
 
   let background = false;
   try {
-    const bg = await Location.requestBackgroundPermissionsAsync();
-    if (bg.status === 'granted') {
+    let bgStatus = (await Location.getBackgroundPermissionsAsync()).status;
+    if (gen !== trackingGen) {
+      return { ok: false, background: false };
+    }
+    if (bgStatus !== 'granted' && options?.requestBackground) {
+      bgStatus = (await Location.requestBackgroundPermissionsAsync()).status;
+      if (gen !== trackingGen) {
+        return { ok: false, background: false };
+      }
+    }
+    if (bgStatus === 'granted') {
       const started = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_LOCATION_TASK);
+      if (gen !== trackingGen) {
+        return { ok: false, background: false };
+      }
       if (!started) {
         await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
           accuracy: Location.Accuracy.High,
@@ -111,6 +214,8 @@ export async function startTracking(
 }
 
 export async function stopTracking(): Promise<void> {
+  trackingGen++;
+  activeSampleListener = null;
   if (foregroundSub) {
     foregroundSub.remove();
     foregroundSub = null;

@@ -10,12 +10,12 @@ import {
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import MapView, { Marker, Polyline } from 'react-native-maps';
 import { Ionicons } from '@expo/vector-icons';
+import { DeliveryMapView } from '../components/DeliveryMapView';
 import { FailureModal } from '../components/FailureModal';
 import { StatusPill } from '../components/StatusPill';
 import { driverShippingApi } from '../lib/api';
-import { getCurrentFix, setTrackedOrderId, startTracking } from '../lib/location';
+import { getCurrentFix, setSampleListener, setTrackedOrderId, startTracking } from '../lib/location';
 import type { DriverShipment } from '../lib/types';
 import { Clucky, formatVnd } from '../theme/clucky';
 
@@ -37,15 +37,24 @@ export function ActiveDeliveryScreen({
     setTrackedOrderId(shipment.orderId);
     let mounted = true;
     (async () => {
-      const res = await startTracking((coords) => {
-        if (mounted) setDriverPos(coords);
-      });
-      if (!mounted) return;
-      if (!res.ok) setGpsBanner(res.message || 'Chưa có quyền GPS');
-      else setGpsBanner(res.background ? 'Đang gửi GPS realtime (hỗ trợ nền)' : 'Đang gửi GPS realtime');
+      try {
+        const initialFix = await getCurrentFix(1500);
+        if (mounted && initialFix) {
+          setDriverPos((prev) => prev ?? initialFix);
+        }
+        const res = await startTracking((coords) => {
+          if (mounted) setDriverPos(coords);
+        });
+        if (!mounted) return;
+        if (!res.ok) setGpsBanner(res.message || 'Chưa có quyền GPS');
+        else setGpsBanner(res.background ? 'Đang gửi GPS realtime (hỗ trợ nền)' : 'Đang gửi GPS realtime');
+      } catch {
+        if (mounted) setGpsBanner('Không thể khởi động GPS');
+      }
     })();
     return () => {
       mounted = false;
+      setSampleListener(null);
     };
   }, [shipment.orderId]);
 
@@ -55,16 +64,6 @@ export function ActiveDeliveryScreen({
       .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
       .map(([lng, lat]) => ({ latitude: lat, longitude: lng }));
   }, [shipment.routeGeometry]);
-
-  const region = useMemo(() => {
-    const target = driverPos ?? shipment.storeLocation ?? shipment.customerLocation;
-    return {
-      latitude: target?.lat ?? 10.7769,
-      longitude: target?.lng ?? 106.7009,
-      latitudeDelta: 0.03,
-      longitudeDelta: 0.03,
-    };
-  }, [driverPos, shipment.storeLocation, shipment.customerLocation]);
 
   const refresh = async () => {
     try {
@@ -224,32 +223,13 @@ export function ActiveDeliveryScreen({
       </View>
 
       <View style={styles.mapWrap}>
-        <MapView style={styles.map} initialRegion={region} showsUserLocation={false}>
-          {routeCoords.length >= 2 && (
-            <Polyline coordinates={routeCoords} strokeColor={Clucky.wineRed} strokeWidth={4} />
-          )}
-          {shipment.storeLocation && (
-            <Marker
-              coordinate={{ latitude: shipment.storeLocation.lat, longitude: shipment.storeLocation.lng }}
-              title="Quán Clucky"
-              pinColor={Clucky.success}
-            />
-          )}
-          {shipment.customerLocation && (
-            <Marker
-              coordinate={{ latitude: shipment.customerLocation.lat, longitude: shipment.customerLocation.lng }}
-              title={shipment.customerName}
-              pinColor={Clucky.wineRed}
-            />
-          )}
-          {driverPos && (
-            <Marker
-              coordinate={{ latitude: driverPos.lat, longitude: driverPos.lng }}
-              title="Vị trí của bạn"
-              pinColor={Clucky.info}
-            />
-          )}
-        </MapView>
+        <DeliveryMapView
+          storeLocation={shipment.storeLocation}
+          customerLocation={shipment.customerLocation}
+          driverLocation={driverPos}
+          customerName={shipment.customerName}
+          routeCoords={routeCoords}
+        />
       </View>
 
       <ScrollView contentContainerStyle={styles.sheet}>
@@ -358,7 +338,6 @@ const styles = StyleSheet.create({
   topTitle: { color: Clucky.creamLight, fontSize: 17, fontWeight: '800' },
   gpsLabel: { color: '#7AE3A3', fontSize: 11 },
   mapWrap: { height: 220, width: '100%' },
-  map: { flex: 1 },
   sheet: { padding: 14, paddingBottom: 32, gap: 12 },
   card: {
     backgroundColor: Clucky.white,

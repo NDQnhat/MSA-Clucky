@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -29,8 +29,11 @@ export function OrdersScreen({
   const [tab, setTab] = useState<'available' | 'active'>('available');
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [togglingOnline, setTogglingOnline] = useState(false);
+  const [optimisticOnline, setOptimisticOnline] = useState<boolean | null>(null);
   const [gpsStatus, setGpsStatus] = useState('');
   const [error, setError] = useState('');
+  const toggleSeqRef = useRef(0);
 
   const loadAll = useCallback(async () => {
     try {
@@ -62,28 +65,59 @@ export function OrdersScreen({
   };
 
   const toggleOnline = async (nextOnline: boolean) => {
+    if (togglingOnline) return;
+    const seq = ++toggleSeqRef.current;
+    setTogglingOnline(true);
+    setOptimisticOnline(nextOnline);
     try {
-      let fix: { lat: number; lng: number } | null = null;
       if (nextOnline) {
-        fix = await getCurrentFix();
-        const tracking = await startTracking();
-        if (!tracking.ok) {
-          Alert.alert('Thiếu quyền vị trí', tracking.message || 'Vui lòng cấp quyền GPS.');
-        } else {
-          setGpsStatus(tracking.background ? 'GPS nền đang bật' : 'GPS đang bật (giữ màn hình mở)');
+        setGpsStatus('Đang kết nối GPS...');
+        const fix = await getCurrentFix(1500);
+        const updated = await driverShippingApi.setStatus('AVAILABLE', fix?.lat, fix?.lng);
+        if (toggleSeqRef.current === seq) {
+          setProfile(updated);
+          setOptimisticOnline(null);
         }
+        void startTracking()
+          .then((tracking) => {
+            if (toggleSeqRef.current !== seq) return;
+            if (!tracking.ok) {
+              setGpsStatus('Chưa có quyền GPS');
+              Alert.alert('Thiếu quyền vị trí', tracking.message || 'Vui lòng cấp quyền GPS.');
+            } else {
+              setGpsStatus(
+                tracking.background ? 'GPS nền đang bật' : 'GPS đang bật (giữ màn hình mở)',
+              );
+            }
+          })
+          .catch(() => {
+            if (toggleSeqRef.current === seq) {
+              setGpsStatus('Không thể bật GPS nền');
+            }
+          });
       } else {
-        await stopTracking();
         setGpsStatus('');
+        const [updated] = await Promise.all([
+          driverShippingApi.setStatus('OFFLINE'),
+          stopTracking(),
+        ]);
+        if (toggleSeqRef.current === seq) {
+          setProfile(updated);
+          setOptimisticOnline(null);
+        }
       }
-      const updated = await driverShippingApi.setStatus(
-        nextOnline ? 'AVAILABLE' : 'OFFLINE',
-        fix?.lat,
-        fix?.lng,
-      );
-      setProfile(updated);
     } catch (e: any) {
+      if (toggleSeqRef.current === seq) {
+        setOptimisticOnline(null);
+        if (nextOnline) {
+          setGpsStatus('');
+        }
+      }
       Alert.alert('Không thể đổi trạng thái', e?.message || 'Vui lòng thử lại.');
+    } finally {
+      if (toggleSeqRef.current === seq) {
+        setTogglingOnline(false);
+      }
     }
   };
 
@@ -91,8 +125,8 @@ export function OrdersScreen({
     setBusyId(orderId);
     try {
       const shipment = await driverShippingApi.accept(orderId);
-      await startTracking();
       setTrackedOrderId(shipment.orderId);
+      void startTracking().catch(() => {});
       await loadAll();
       setTab('active');
       onOpenDelivery(shipment);
@@ -104,7 +138,9 @@ export function OrdersScreen({
     }
   };
 
-  const isOnline = profile?.onlineStatus === 'AVAILABLE' || profile?.onlineStatus === 'BUSY';
+  const isOnline =
+    optimisticOnline ??
+    (profile?.onlineStatus === 'AVAILABLE' || profile?.onlineStatus === 'BUSY');
   const displayName =
     profile?.fullName && !/^Tài xế #\d+$/.test(profile.fullName.trim())
       ? profile.fullName
@@ -127,6 +163,7 @@ export function OrdersScreen({
           </View>
           <Switch
             value={isOnline}
+            disabled={togglingOnline}
             onValueChange={(v) => void toggleOnline(v)}
             trackColor={{ false: '#554A44', true: Clucky.success }}
             thumbColor={Clucky.creamLight}
