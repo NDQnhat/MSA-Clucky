@@ -54,6 +54,11 @@ export interface TrackingResponse {
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080").replace(/\/+$/, "");
 
+function isMockTracking(tracking?: Pick<TrackingResponse, "deliveryMode" | "simulationMode"> | null): boolean {
+  return tracking?.deliveryMode === "MOCK"
+    || (tracking?.simulationMode === "MOCK" && tracking?.deliveryMode !== "LIVE");
+}
+
 async function subscribeSse(
   url: string,
   signal: AbortSignal,
@@ -167,7 +172,7 @@ export function MockDeliveryTracking({ orderId, active, onTrackingUpdate }: {
     const runStream = async () => {
       const initial = await loadSnapshot();
       if (!mounted || stopped || !initial) return;
-      if (initial.deliveryMode === "MOCK") {
+      if (isMockTracking(initial)) {
         startPolling();
         return;
       }
@@ -215,15 +220,17 @@ export function MockDeliveryTracking({ orderId, active, onTrackingUpdate }: {
     };
   }, [active, orderId, t, onTrackingUpdate]);
 
+  const isMock = isMockTracking(tracking);
+
   useEffect(() => {
-    if (!active || tracking?.deliveryMode !== "MOCK") return;
+    if (!active || !isMock) return;
     const ticker = window.setInterval(() => {
       if (!document.hidden) setClock(Date.now());
     }, 100);
     return () => window.clearInterval(ticker);
-  }, [active, tracking?.deliveryMode]);
+  }, [active, isMock]);
 
-  const isLive = tracking?.deliveryMode !== "MOCK";
+  const isLive = !isMock;
   const start = tracking?.deliveryStartedAt ? Date.parse(tracking.deliveryStartedAt) : NaN;
   const due = tracking?.deliveryDueAt ? Date.parse(tracking.deliveryDueAt) : NaN;
   const failed = tracking?.failedAt ? Date.parse(tracking.failedAt) : NaN;
