@@ -18,11 +18,11 @@ class ProductionProbeTest(unittest.TestCase):
             manifest.write_text(json.dumps({"services": {
                 "customer": {
                     "image": image,
-                    "labels": {"com.clucky.configuration": revision,
-                               "com.clucky.firebase-credential": "${FIREBASE_CREDENTIAL_REVISION:?required}"},
+                    "labels": {"com.clucky.configuration": revision},
                 },
             }}), encoding="utf-8")
             container = {
+                "Id": "id1",
                 "Config": {
                     "Image": image,
                     "Labels": {

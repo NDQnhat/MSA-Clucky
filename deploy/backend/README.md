@@ -1,13 +1,13 @@
 # Full-stack deployment
 
-Pipeline source: `.github/workflows/frontend-ci.yml`, display name **Clucky full-stack CI/CD**. Runs on merge/push main or manual Run workflow on main. PR checks cover frontend lint/tests/builds, Playwright, backend tests with disposable PostgreSQL, and deployment configuration. Deployment is never run for PRs.
+Pipeline source: `.github/workflows/ci-cd.yml`, display name **Clucky full-stack CI/CD**. Runs on merge/push main or manual Run workflow on main. PR checks cover frontend lint/tests/builds, Playwright, backend tests with disposable PostgreSQL, and deployment configuration. Deployment is never run for PRs.
 
 ## Scope and startup order
 
 1. PostgreSQL 16, Redis 7 (AOF), Kafka 3.9 (persistent KRaft logs).
 2. Config Server with the exact release's config-repo snapshot, then Eureka.
-3. Identity, Catalog/Store, Cart/Order, Payment, Promotion/Loyalty, Shipping, Notification, Review/Report and Audit.
-4. API Gateway after all nine business-service health checks, then wait for Eureka registrations.
+3. Identity, Catalog/Store, Cart/Order, Payment, Promotion/Loyalty, Shipping, Notification, Review/Report, Audit and AI Assistant.
+4. API Gateway after all business-service health checks, then wait for Eureka registrations.
 5. Customer Next.js and staff/admin React, using images matching the release's source and public build arguments.
 
 Total: 18 containers, including 12 Java services and `ai-assistant-service`. Only application images whose inputs changed or are missing from GHCR are built on GitHub runners. Docker Compose reconciles the complete desired state and reuses unchanged application/infra containers instead of resetting data. VPS does not compile Java/Node. Health checks confirm runtime readiness, not completion of every business task: services that still contain templates remain templates, and missing email/payment/S2S integrations do not become implemented through deployment.
@@ -15,6 +15,8 @@ Total: 18 containers, including 12 Java services and `ai-assistant-service`. Onl
 **Per owner request, sample accounts and fixed sample passwords remain unchanged. No disabling, randomization, password reset or seed deletion is performed. Those credentials are in repository migrations; an Internet-accessible demo using them must not contain real customer/payment data.**
 
 ## GitHub configuration
+
+Set `CLUCKY_REDIS_PASSWORD` in repository Actions secrets. Avoid a same-name secret in `frontend-production` because it overrides the repository value. When present it takes precedence over `BACKEND_ENV_JSON.REDIS_PASSWORD` and must pass the same validation (at least 16 UTF-8 bytes). Leave the dedicated secret unset to use the JSON field. Rotate it through a full manual run on `main` so Redis and clients switch together. Never copy the local password into production.
 
 Use repository Secrets/Variables so both packaging and deploy jobs see the same values. The full-stack deploy job retains the existing environment name `frontend-production` to avoid losing existing environment permissions/secrets; it now protects the entire stack. Configure its approval/access rules accordingly.
 
@@ -49,7 +51,7 @@ After both applications deploy, `smoke.py` checks the public login pages, Gatewa
 
 Do not use the documented sample passwords as database/JWT credentials. These infrastructure secrets are separate from user account passwords, which are preserved as requested. Use cryptographically random values, e.g. locally generate with `openssl rand -hex 32` and paste directly into the GitHub Secret, not into chat/Git.
 
-The workflow validates `BACKEND_ENV_JSON` before building images. Errors identify only documented field names and validation rules, never secret values. A manually dispatched run on a non-main branch performs this preflight only; it does not deploy. VPS filesystem, Firebase provisioning and unchanged database credential checks still run during deployment.
+The workflow validates `BACKEND_ENV_JSON` before building images. Errors identify only documented field names and validation rules, never secret values. A manually dispatched run on a non-main branch runs CI without production credentials; it does not deploy. VPS filesystem, Firebase provisioning and unchanged database credential checks still run during deployment.
 
 Optional BACKEND_ENV_JSON keys:
 - NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN / VITE_MAPBOX_ACCESS_TOKEN: public `pk.` tokens for Next.js and React. Both are required by the frontend image packaging job, which reads them from this same Secret; separate GitHub Variables are not used. Preflight rejects secret tokens and whitespace without printing their values. These two fields are excluded from the backend runtime.env.
@@ -70,7 +72,7 @@ Optional BACKEND_ENV_JSON keys:
 
 Values must be strings with no newline/control character/single quote; JSON standard quoting is required. Dollar signs, hashes, equals signs and double quotes are preserved as literal Compose env values. Unknown keys are rejected rather than silently injecting arbitrary process options.
 
-Firebase JSON never goes into images/artifacts. It is transmitted over pinned SSH stdin and installed at `$VPS_WORKDIR/secrets/firebase-service-account.json` (0600). Backend runtime.env is created directly on VPS inside the private release (0600), not uploaded as an artifact. Spring services use Config Server/Eureka; only Identity receives the Firebase file, only relevant services receive integration secrets.
+Firebase JSON never goes into images/artifacts. It is transmitted over pinned SSH stdin and installed at `$VPS_WORKDIR/secrets/firebase-service-account.json` (group-readable for the container). Backend runtime.env is created directly on VPS inside the private release (0600), not uploaded as an artifact. Spring services use Config Server/Eureka; only Identity receives the Firebase file, only relevant services receive integration secrets.
 
 ### Mapbox setup
 
@@ -97,27 +99,23 @@ Mapbox guidance: [token security](https://docs.mapbox.com/help/dive-deeper/how-t
 - Existing host Nginx should route customer to 127.0.0.1:3000, admin to 127.0.0.1:3001 and `/api/` to 127.0.0.1:8080. See `deploy/frontend/nginx.conf.example`. Pipeline does not replace live Nginx configuration or provision TLS without the deployment's domain/certificate details.
 - Only those three loopback ports are published. PostgreSQL, Redis, Kafka, Config Server, Eureka and business services have no host/public ports. Both Compose projects share clucky-app; Customer SSR calls Gateway internally, not a business service.
 - If the old `clucky-postgres` container exists, first deployment stops and asks for explicit data migration instead of silently creating a parallel empty database. This stack uses stable volumes clucky-backend-postgres-data, clucky-backend-redis-data and clucky-backend-kafka-data. It never runs down -v, volume prune, truncate or a database reset.
-- Eleven of the twelve Java runtime containers run as non-root UID/GID `10001:10001` (matching `ai-assistant-service` running as `appuser`). Only `identity-service` sets `user: "0:0"` in `deploy/backend/compose.yml` so it can read the SSH-owned `0600` Firebase bind mount without weakening key permissions. Do not chmod 644/777 the key.
+Java services including Identity run under UID/GID `10001:10001`. The credential installer attempts mode `0640` with group 10001. If group assignment fails it warns and falls back to `0644`. Restrict host access to the deployment directory and provision the group before deployment.
 
 ## What happens on deployment
 
-Frontend and backend share one commit/run/attempt release ID. `deploy/images.py` hashes each component's Git objects (including deleted files through the resulting tree), shared build inputs and public build arguments. The CI workflow YAML is excluded from image fingerprints, as is `deploy/backend/Dockerfile` (used for local builds); the production `runtime.Dockerfile`, shared Gradle inputs and frontend Dockerfiles are retained. Existing input-tagged images are reused; missing images build in a matrix with up to four parallel jobs, with frontend and backend builds independent. Gradle state and Docker layers are cached between runs. Java JARs are compiled with the Gradle wrapper on the runner and packaged by `runtime.Dockerfile`; local Docker builds keep using the original `Dockerfile`.
+Pull requests use the merge diff. Pushes use the last verified production commit, including missed pushes. Uncertain baselines run all checks. Documentation-only pushes can skip deployment after the live probe confirms the target tree contains no pending code. A manual run on main checks and reconciles the complete stack. Other branches run CI only.
 
-Only the small release plan is stored as an Actions artifact. It freezes the public build arguments for packaging retries; it never contains backend secrets. Deployment pins every image to a registry digest, transfers scripts/config/manifests with SHA256 verification, then pulls missing layers directly on the VPS. No image tarballs are uploaded/downloaded through Actions or copied with SCP. Existing release scripts still support rollback to old tar-based releases already loaded on the VPS. Old main revisions are rejected before activation; production runs are serialized, including the standalone Firebase rotation workflow.
+Java and Python checks follow their respective source directories. Both UI builds feed Playwright when either frontend changes. Lint and unit tests follow the affected app. Shared inputs run all suites. Deploy requires successful checks, a current main SHA and a valid image plan. An empty image matrix allows a configuration-only rollout.
 
-Image selection does not diff against the previous merge: it is derived from the full target inputs, so failed deployments, skipped commits and reverts cannot omit a required image. All services are reconciled against pinned desired images, including containers changed by a partially failed release. Unchanged images and runtime settings keep their containers. Config Server mounts an immutable config snapshot at a stable revision path; a config-repo change labels/restarts the Java services so they reload configuration without rebuilding their images. Compose/runtime environment changes still reconcile normally.
+The planner checks GHCR with four workers, builds missing inputs and pins each service to a digest. Playwright consumes temporary UI artifacts built with test settings. Production builds use their own public arguments. Pinned SSH transfers small manifests, scripts and configuration with SHA256 checks. Secrets travel over stdin. The VPS compares rendered Compose models privately under a lock. Config Server receives the full snapshot and Java clients receive per-service revision labels.
 
-On a `push` to `main`, `deploy/release_gate.py` checks whether the full pushed range changes only `README.md`, `START.md`, `AGENTS.md`, `CONTEXT.md`, `docs/`, `architechture/docs/` or `architechture/diagrams/`. If so, it runs the read-only `release_probe.py` over pinned SSH stdin: both active production release links must agree and all 14 running application images, configuration labels and health states must match the pinned manifests. It compares the desired Git tree with the deployed commit, including any commits whose earlier deploy failed or was skipped. Only a verified documentation-only difference skips image planning, the production release and its PostgreSQL backup. Missing Git history, unavailable SSH, divergent backend/frontend revisions, stale/unhealthy containers or any runtime/config/workflow change conservatively cause a full release. Explicit `workflow_dispatch` always performs a full release; use it to apply updated GitHub secrets or recover an incomplete deployment. The probe installs nothing and does not change VPS state. It validates static configuration labels; Firebase secret rotation remains an explicit full-deployment operation when Identity must reload its private credential.
+A verified frontend-only change skips backend activation, Kafka preparation and pg_dump. Backend updates keep the ordered infrastructure, Config Server, Eureka, business service and Gateway startup. Each backend rollout creates a custom PostgreSQL dump before application startup, including AI schema initialization. Backup failure blocks activation. Review the upload, pull, backup, readiness and smoke durations separately.
 
-The cross-job build matrix contains only numeric indices. Each packaging job reads its service, image reference and build arguments from the release-plan artifact. This avoids GitHub dropping the entire matrix when an otherwise public registry reference or input hash happens to match a masked secret. Secret masking is not disabled or bypassed.
+After public smoke checks, active-release.json records the verified commit, independent current links, container IDs and file fingerprints. A pending marker, mismatched inventory, failed probe or missing manifest triggers full reconciliation. The first deployment after this upgrade reconciles both groups. Manual rollback invalidates the recorded baseline. Existing releases keep their own rollback scripts. New uploads require digest manifests.
 
-The first GHCR deployment fills the registry and caches and may be slower. Subsequent runs log `build`/`reuse` per service, plus separate durations for manifest upload, image pulls and activation/readiness. Measure those runs before claiming a new deployment-time target. Retain images/config snapshots needed by current and rollback releases; do not automatically prune them.
+## Retention
 
-Firebase provision runs automatically, then backend env validation, then infrastructure. PostgreSQL is dumped in custom format to `$VPS_WORKDIR/backend/backups/<release>-<timestamp>.dump` before any new application/Flyway startup. Dump failure stops deployment. This is a point-in-time backup, not a zero-downtime restore strategy; writes made after the dump are not present in it. Keep/rotate backups under your retention policy; deployment does not silently delete old backups.
-
-Config Server → Eureka → all business services → Gateway start with health gates. Migrations apply through each service's Flyway; sample seed migrations execute normally on fresh DBs. Backend current link changes only after health/Eureka readiness. The existing frontend activation then updates both frontends and retains its automatic frontend rollback behavior.
-
-Before infrastructure startup, a disposable Kafka container assigns its data volume directory to Kafka's UID/GID 1000. Only the directory owner changes, not its contents; the broker still runs as the image's non-root user. This prevents fresh Docker volumes owned by root from failing KRaft initialization.
+Retain current and previous for each group, any pending recovery release, their image digests, credential dependencies, config snapshots and database backups. Review older files monthly. Only retire unreferenced releases after verifying a recoverable backup and schema compatibility. Never prune volumes. Cleanup of historical production data is manual.
 
 No automatic database rollback is attempted. If backend migration/readiness fails, the job fails and retains data, private release files, images and backup for diagnosis. Some services may already have switched to the new release: this is an in-place demo deployment, not blue/green or zero downtime. Frontends are not activated after a backend failure.
 
@@ -125,7 +123,7 @@ Database name/user/password must remain stable across redeploys. Changing POSTGR
 
 ## Rerun, rotation and rollback
 
-- Secret changes do not trigger a push: use Actions → Clucky full-stack CI/CD → Run workflow → main. Re-run all jobs for a fresh release ID if a partially activated release directory already exists.
+- Secret changes do not trigger a push: use Actions → Clucky full-stack CI/CD → Run workflow → main. A deploy retry uses a fresh attempt ID and the original image plan. Rerun all jobs after changing build inputs or when the plan expires.
 - A private runtime fingerprint of the Firebase credential is applied to Identity's container label. Changed credentials recreate Identity even if its image is reused, so the atomically replaced file is re-mounted and the SDK reloads it. Unchanged credentials do not force a restart. The standalone **Provision Firebase credential on VPS** workflow is manual-only, does not restart Identity and is not needed during full deployments.
 - Frontend rollback remains `VPS_WORKDIR=/opt/clucky bash /opt/clucky/frontend/current/deploy.sh rollback`.
 - Backend rollback is manual **only after confirming the old code is compatible with current schema**:
@@ -137,12 +135,10 @@ VPS_WORKDIR=/opt/clucky SCHEMA_COMPATIBLE_ROLLBACK=yes \
 
 Backend rollback changes images/config, never restores/downgrades database. If schema is incompatible, fix forward or restore deliberately during maintenance after reviewing backup and post-backup writes. Do not restore over live data automatically. Secret rotation may also make old configuration inappropriate; review before rollback.
 
-## Checks left for the owner (not executed by agent)
+## Verification commands
 
 ```text
-python deploy/test_images.py
-python deploy/test_release_gate.py
-python deploy/test_release_probe.py
+python -m unittest discover -s deploy -p 'test_*.py'
 python deploy/backend/test_prepare.py
 python deploy/identity/test_firebase_secret.py
 bash -n deploy/backend/deploy.sh

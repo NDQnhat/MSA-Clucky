@@ -42,6 +42,8 @@ def validate_environment(raw):
     # secret. Ignore it rather than blocking an upgrade; never inject it into
     # runtime.env or let it affect consent enforcement.
     values.pop("LEGAL_CONSENT_REQUIRED", None)
+    if os.environ.get("CLUCKY_REDIS_PASSWORD"):
+        values["REDIS_PASSWORD"] = os.environ["CLUCKY_REDIS_PASSWORD"]
     if set(values) - allowed:
         raise BackendEnvironmentError("BACKEND_ENV_JSON contains unsupported keys; use only keys listed in deploy/backend/README.md")
     for key, value in values.items():
@@ -129,7 +131,7 @@ def validate_environment(raw):
             raise BackendEnvironmentError(f"{name} must be a public pk. Mapbox token without whitespace; never use a secret token in a frontend build")
     return values
 
-def prepare(root, release, raw):
+def prepare(root, release, raw, credential=None):
     root = Path(root)
     if not root.is_absolute() or root == Path(root.anchor) or ".." in root.parts:
         raise ValueError("Invalid VPS directory")
@@ -139,7 +141,8 @@ def prepare(root, release, raw):
     values.pop("NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN", None)
     values.pop("VITE_MAPBOX_ACCESS_TOKEN", None)
     firebase = root / "secrets" / "firebase-service-account.json"
-    project = json.loads(firebase.read_text(encoding="utf-8"))["project_id"]
+    content = firebase.read_bytes() if credential is None else credential
+    project = json.loads(content)["project_id"]
     if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project):
         raise ValueError("Invalid Firebase project")
     values.update(IMAGE_TAG=release, VPS_WORKDIR=str(root), FIREBASE_PROJECT_ID=project)
@@ -147,7 +150,7 @@ def prepare(root, release, raw):
         eureka_user = quote(values["EUREKA_USERNAME"], safe="")
         eureka_pass = quote(values["EUREKA_PASSWORD"], safe="")
         values["EUREKA_URL"] = f"http://{eureka_user}:{eureka_pass}@discovery-server:8761/eureka/"
-    values["FIREBASE_CREDENTIAL_REVISION"] = hashlib.sha256(firebase.read_bytes()).hexdigest()
+    values["FIREBASE_CREDENTIAL_REVISION"] = hashlib.sha256(content).hexdigest()
     directory = root / "backend" / "incoming" / release
     if any(path.is_symlink() for path in (directory, *directory.parents)):
         raise ValueError("Deployment directory cannot be a symlink")

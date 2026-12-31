@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 
-def install(root, raw):
+def validate_account(raw):
     credential = json.loads(raw)
     if not isinstance(credential, dict) or credential.get("type") != "service_account":
         raise ValueError("Expected a service account")
@@ -22,6 +22,11 @@ def install(root, raw):
     if credential.get("token_uri") not in ("https://oauth2.googleapis.com/token", "https://accounts.google.com/o/oauth2/token"):
         raise ValueError("Invalid token endpoint")
 
+    return credential
+
+def install(root, raw):
+    credential = validate_account(raw)
+    project = credential["project_id"]
     root = Path(root)
     if not root.is_absolute() or ".." in root.parts or root == Path(root.anchor) or not root.is_dir():
         raise ValueError("Invalid deployment directory")
@@ -45,6 +50,8 @@ def install(root, raw):
         "GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/firebase-service-account.json\n"
     )
     for destination, content in ((env_file, environment), (account_file, json.dumps(credential) + "\n")):
+        if destination.is_file() and destination.read_text(encoding="utf-8") == content:
+            continue
         temporary = None
         try:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as output:

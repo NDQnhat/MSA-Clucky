@@ -11,7 +11,7 @@ from images import BACKEND, FRONTEND, PYTHON_BACKEND, build_args, bundle, finger
 class ImageInputsTest(unittest.TestCase):
     def setUp(self):
         self.files = {
-            ".github/workflows/frontend-ci.yml": "workflow",
+            ".github/workflows/ci-cd.yml": "workflow",
             "deploy/images.py": "image-plan",
             "deploy/backend/Dockerfile": "local-dockerfile",
             "backend/build.gradle": "shared",
@@ -28,7 +28,7 @@ class ImageInputsTest(unittest.TestCase):
         }
 
     def test_workflow_and_docs_only_do_not_invalidate_images(self):
-        for name in (".github/workflows/frontend-ci.yml", "docs/architecture.md",
+        for name in (".github/workflows/ci-cd.yml", "docs/architecture.md",
                      "deploy/backend/Dockerfile"):
             with self.subTest(path=name):
                 changed = {**self.files, name: "updated"}
@@ -141,6 +141,10 @@ class ImageInputsTest(unittest.TestCase):
         with patch("images.subprocess.run") as run:
             run.return_value.returncode = 1
             run.return_value.stdout = ""
+            run.return_value.stderr = "unauthorized"
+            with self.assertRaises(ValueError):
+                image_digest(image)
+            run.return_value.stderr = "ERROR: manifest unknown"
             self.assertIsNone(image_digest(image))
             with self.assertRaises(ValueError):
                 image_digest(image, required=True)

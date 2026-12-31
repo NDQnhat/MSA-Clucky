@@ -8,6 +8,11 @@ RELEASES="$ROOT/releases"
 PROJECT=clucky-frontend
 ACTION=${1:-}
 RELEASE_ID=${2:-}
+selected=("${@:3}")
+if [[ "$ACTION" == rollback || ${#selected[@]} == 0 ]]; then selected=(customer admin); fi
+for service in "${selected[@]}"; do
+  [[ "$service" == customer || "$service" == admin ]] || exit 1
+done
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 valid_id() { [[ "$1" =~ ^[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]; }
@@ -58,10 +63,7 @@ if [[ "$ACTION" == apply ]]; then
     cd "$incoming"
     sha256sum --check --strict SHA256SUMS
     [[ $(cat release.env) == "IMAGE_TAG=$RELEASE_ID" ]] || fail 'Image tag does not match the release.'
-    if [[ ! -f images.json ]]; then
-      docker load --input customer.tar.gz
-      docker load --input admin.tar.gz
-    fi
+    [[ -s images.json ]] || fail 'Missing digest manifest.'
   )
   mv "$incoming" "$RELEASES/$RELEASE_ID"
 else
@@ -88,14 +90,14 @@ trap 'rollback_on_error 129' HUP
 trap 'rollback_on_error 130' INT
 trap 'rollback_on_error 143' TERM
 
-if [[ "$ACTION" == apply && -f "$RELEASES/$RELEASE_ID/images.json" ]]; then
+if [[ "$ACTION" == apply ]]; then
   SECONDS=0
-  compose "$RELEASE_ID" pull
+  compose "$RELEASE_ID" pull --policy missing "${selected[@]}"
   printf 'Frontend image pull: %ss\n' "$SECONDS"
 fi
 SECONDS=0
 # --wait uses the image healthchecks and does not require a running backend.
-compose "$RELEASE_ID" up -d --no-build --pull never --remove-orphans --wait --wait-timeout 120
+compose "$RELEASE_ID" up -d --no-build --no-deps --pull never --wait --wait-timeout 120 "${selected[@]}"
 printf 'Frontend activation and readiness: %ss\n' "$SECONDS"
 if [[ -n "$previous" && "$previous" != "$RELEASE_ID" ]]; then
   set_link previous "$previous"
@@ -103,7 +105,5 @@ fi
 set_link current "$RELEASE_ID"
 trap - ERR HUP INT TERM
 
-# Images stay cached for rollback; discard only this release's transfer archives.
-rm -f -- "$RELEASES/$RELEASE_ID/customer.tar.gz" "$RELEASES/$RELEASE_ID/admin.tar.gz"
 printf 'Frontend release is healthy: %s\n' "$RELEASE_ID"
 compose "$RELEASE_ID" ps

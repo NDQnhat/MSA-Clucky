@@ -16,7 +16,7 @@ class ReleaseGateTest(unittest.TestCase):
             "architechture/docs/requirements.md", "architechture/diagrams/network.png",
         ]))
         for changed in ([], ["backend/identity-service/src/Auth.java"],
-                        ["config-repo/application.yml"], [".github/workflows/frontend-ci.yml"],
+                        ["config-repo/application.yml"], [".github/workflows/ci-cd.yml"],
                         ["frontend/nextjs/public/README.md"],
                         ["docs/setup.md", "deploy/backend/compose.yml"],
                         ["architechture/database/schema.sql"]):
@@ -85,7 +85,7 @@ class ReleaseGateTest(unittest.TestCase):
             active.assert_not_called()
 
         for change in (None, [], ["config-repo/application.yml"],
-                       [".github/workflows/frontend-ci.yml"]):
+                       [".github/workflows/ci-cd.yml"]):
             with self.subTest(change=change), patch("release_gate.changed_files", return_value=change):
                 with patch("release_gate.active_release") as active:
                     self.assertTrue(should_deploy("push", "a" * 40, "b" * 40))
@@ -140,7 +140,7 @@ class ReleaseGateTest(unittest.TestCase):
                 "release_gate.should_deploy", return_value=False
             ):
                 main()
-            self.assertEqual(output.read_text(), "should_deploy=false\n")
+            self.assertEqual(output.read_text(), "base=\nshould_deploy=false\n")
             with patch.dict(os.environ, environment), patch(
                 "release_gate.should_deploy", return_value=True
             ):
@@ -151,7 +151,7 @@ class ReleaseGateTest(unittest.TestCase):
                 main()
             self.assertEqual(
                 output.read_text(),
-                "should_deploy=false\nshould_deploy=true\nshould_deploy=true\n",
+                "base=\nshould_deploy=false\nbase=\nshould_deploy=true\nbase=\nshould_deploy=true\n",
             )
 
 

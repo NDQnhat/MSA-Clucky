@@ -11,7 +11,7 @@
 
 ### 2. Công việc
 
-- Rà workflow hiện có `.github/workflows/frontend-ci.yml` (display name **Clucky full-stack CI/CD**), `.github/workflows/firebase-secret.yml`, `deploy/images.py`, `deploy/backend/{prepare.py,deploy.sh,smoke.py}`, `deploy/frontend/deploy.sh`, các compose, `start-docker.ps1` và `deploy/backend/README.md`. Ghi lại luồng PR → main → release plan → build/reuse image → GHCR → deploy backend/frontend → smoke, xác định bottleneck từ dữ liệu build thực.
+- Rà workflow hiện có `.github/workflows/ci-cd.yml` (display name **Clucky full-stack CI/CD**), `.github/workflows/firebase-secret.yml`, `deploy/images.py`, `deploy/backend/{prepare.py,deploy.sh,smoke.py}`, `deploy/frontend/deploy.sh`, các compose, `start-docker.ps1` và `deploy/backend/README.md`. Ghi lại luồng PR → main → release plan → build/reuse image → GHCR → deploy backend/frontend → smoke, xác định bottleneck từ dữ liệu build thực.
 - Kiểm tra PR gates hiện có: backend tests/migration với PostgreSQL thử nghiệm, frontend lint/unit/build, Playwright và kiểm tra cấu hình deploy; không cấp quyền phát hành production cho pull request. Chỉ thêm gate khi kiểm chứng được lỗi mà gate hiện tại không bắt, tránh test lặp vô ích.
 - Chuẩn hóa chọn image trong `deploy/images.py` theo input hash (source tree, build args công khai và cache epoch): thay đổi Customer chỉ package Customer, thay đổi Admin chỉ package Admin, thay đổi service Java chỉ package service đó; thay đổi shared build input/config ảnh hưởng nhiều service phải tái tính dependencies chính xác. **Phân biệt** chỉ build image thay đổi với Compose trên production vẫn reconcile toàn bộ desired state, không hứa production chỉ chạy một lệnh restart duy nhất.
 - Giữ release ID dạng `commit SHA + run ID + attempt`, đóng gói `release-plan.json`, `images.json` và image theo **registry digest sha256 bất biến**. Lần chạy lại chỉ được reuse đúng artifact/version; không overwrite tag trỏ sang commit khác hoặc tái sử dụng manifest không khớp với release.
@@ -30,7 +30,7 @@
 
 | Điểm tích hợp / contract | Quyền / yêu cầu |
 | --- | --- |
-| `.github/workflows/frontend-ci.yml` (đang có, không phải HTTP API) | PR chạy kiểm tra; push/main hoặc dispatch hợp lệ lập release và deploy. Job packaging dùng `packages:write`, job deploy chỉ cần quyền đọc registry và SSH secrets môi trường được duyệt. |
+| `.github/workflows/ci-cd.yml` (đang có, không phải HTTP API) | PR chạy kiểm tra; push/main hoặc dispatch hợp lệ lập release và deploy. Job packaging dùng `packages:write`, job deploy chỉ cần quyền đọc registry và SSH secrets môi trường được duyệt. |
 | `python3 deploy/images.py plan/select/args/bundle` (đang có) | Plan source/build args → chọn image cần build → bundle pin digest. `release-plan.json` và `images.json` phải cùng `RELEASE_ID`, SHA và registry digest hợp lệ. |
 | `bash deploy/backend/deploy.sh apply RELEASE_ID` (đang có) | Chỉ CI/DevOps được SSH vào VPS; backup Postgres, reconcile infra → Config → Eureka → business → Gateway; giữ volumes và xác minh health. |
 | `bash deploy/backend/deploy.sh rollback RELEASE_ID` (đang có) | Người vận hành có quyền; chỉ quay về release tương thích DB/Flyway, phải có backup và quyết định rollback schema/dữ liệu riêng nếu migration không tương thích. |

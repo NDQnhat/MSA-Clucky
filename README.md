@@ -243,7 +243,7 @@ MSA-Clucky/
 - [Thiết kế kiến trúc hệ thống](architechture/docs/Kiến%20trúc%20hệ%20thống.md) và [các sơ đồ nghiệp vụ](architechture/diagrams/).
 - [Đặc tả yêu cầu phần mềm (SRS)](architechture/docs/SRS.md), [Backlog](architechture/docs/backlog.md) và [Quy chuẩn thương hiệu](architechture/docs/Brand_Guidelines.md).
 - [Hướng dẫn khởi động chi tiết](START.md) và [triển khai backend/VPS](deploy/backend/README.md).
-- [Quy trình CI/CD trên GitHub Actions](.github/workflows/frontend-ci.yml): kiểm tra backend Java, AI Assistant (Python), frontend và Playwright cho pull request & push lên `main`; đóng gói, triển khai từ nhánh `main` theo workflow.
+- [Quy trình CI/CD trên GitHub Actions](.github/workflows/ci-cd.yml) chọn nhóm kiểm tra theo thay đổi và chỉ triển khai từ `main` sau khi các kiểm tra bắt buộc thành công. [Hướng dẫn vận hành](deploy/backend/README.md) mô tả cách xử lý khi release lỗi và cách rollback.
 
 ## Người đóng góp
 

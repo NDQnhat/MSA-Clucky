@@ -16,7 +16,8 @@ WORKDIR_PATTERN = re.compile(r"/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-
 def documentation_only(paths):
     """Classify only known non-runtime documentation locations as docs."""
     return bool(paths) and all(
-        path in DOC_FILES or any(path.startswith(prefix) for prefix in DOC_DIRECTORIES)
+        path in DOC_FILES or path.startswith(DOC_DIRECTORIES)
+        or (path.startswith(("architechture/tasks/", "architechture/specs/")) and path.endswith(".md"))
         for path in paths
     )
 
@@ -99,7 +100,7 @@ def active_release(environment):
     return revision if COMMIT_PATTERN.fullmatch(revision) else None
 
 
-def should_deploy(event, before, head, environment=None):
+def should_deploy(event, before, head, environment=None, deployed=None):
     """Manual dispatch and any uncertain state always keep the release path."""
     if event != "push":
         return True
@@ -107,8 +108,8 @@ def should_deploy(event, before, head, environment=None):
     if not documentation_only(current_change):
         return True
 
-    deployed_sha = active_release(environment or os.environ)
-    if deployed_sha is None:
+    deployed_sha = active_release(environment or os.environ) if deployed is None else deployed
+    if not deployed_sha:
         return True
     pending_changes = changed_files(deployed_sha, head)
     # An empty diff means production already contains the desired tree.
@@ -119,16 +120,20 @@ def main():
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     before = os.environ.get("PUSH_BEFORE", "")
     head = os.environ.get("GITHUB_SHA", "")
+    base = ""
     try:
-        deploy = should_deploy(event, before, head)
+        if event == "push":
+            base = active_release(os.environ) or ""
+        deploy = should_deploy(event, before, head, deployed=base)
     except Exception:
         # Gating is an optimization. Any unexpected probe failure must leave
         # the existing production deployment and backup path available.
         deploy = True
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        output.write(f"base={base}\n")
         output.write(f"should_deploy={'true' if deploy else 'false'}\n")
     print(
-        "Production release required; retaining image planning and backup."
+        "Inspect images and determine the rollout scope on the VPS."
         if deploy else "Documentation-only push matches active production; skip release and database backup."
     )
 

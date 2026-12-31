@@ -12,6 +12,15 @@ from prepare import prepare, validate_environment
 
 
 class BackendEnvironmentTest(unittest.TestCase):
+    def test_separate_redis_secret_is_validated_and_takes_precedence(self):
+        environment = {key: val for key, val in self.values.items() if key != "REDIS_PASSWORD"}
+        with patch.dict(os.environ, CLUCKY_REDIS_PASSWORD="r" * 32):
+            for config in (environment, self.values):
+                self.assertEqual(validate_environment(json.dumps(config))["REDIS_PASSWORD"], "r" * 32)
+        with patch.dict(os.environ, CLUCKY_REDIS_PASSWORD="short"):
+            with self.assertRaises(ValueError):
+                validate_environment(json.dumps(self.values))
+
     def test_retired_legal_flag_is_ignored_including_old_production_secret(self):
         settings = validate_environment(json.dumps(self.values))
         self.assertNotIn("LEGAL_CONSENT_REQUIRED", settings)

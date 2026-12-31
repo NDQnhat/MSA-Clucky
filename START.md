@@ -18,7 +18,9 @@ Customer: http://localhost:3000 — Admin: http://localhost:3001 — Gateway: ht
 ./start-docker.ps1 check
 ```
 
-Compose local tái sử dụng cấu hình deployment với `compose.local.yml`, nhưng dùng project/network/volumes `clucky-local` độc lập, không đụng dữ liệu Docker cũ hoặc VPS. Giữ `.env.docker` cùng volumes; không xóa file rồi tạo mật khẩu khác cho database đã khởi tạo. Script không xóa volumes, không chạy test/lint; lần đầu build có thể lâu. Không commit hoặc chia sẻ `.env.docker` hay file service account. Nếu PowerShell chặn script, dùng `powershell -ExecutionPolicy Bypass -File .\start-docker.ps1` cho riêng lần chạy đó.
+Compose local tái sử dụng cấu hình deployment với `compose.local.yml`, dùng project/network/volumes `clucky-local` độc lập với Docker cũ và VPS. Giữ `.env.docker` cùng volumes để tránh đổi mật khẩu của database đã khởi tạo. Script giữ nguyên volumes và không chạy test/lint. Không commit hoặc chia sẻ `.env.docker` hay file service account. Nếu PowerShell chặn script, dùng `powershell -ExecutionPolicy Bypass -File .\start-docker.ps1` cho riêng lần chạy đó.
+
+Khi sửa một service Java, dùng `./start-docker.ps1 -Services payment-service` từ thư mục gốc để build và cập nhật riêng service đó. Có thể thay `payment-service` bằng tên module Java khác. Để chỉ tạo image độc lập bằng Dockerfile dùng chung, chạy `docker build -f deploy/backend/Dockerfile --build-arg SERVICE_NAME=payment-service -t clucky-payment-service:local backend`. Compose gốc phục vụ chế độ thủ công bên dưới nên vẫn giữ các Dockerfile mà cấu hình đó tham chiếu.
 
 Các bước bên dưới là cách chạy thủ công, không cần làm thêm nếu dùng script Docker.
 

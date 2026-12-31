@@ -14,15 +14,10 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parent.parent
-WORKFLOW = ROOT / ".github" / "workflows" / "frontend-ci.yml"
 
 
 def workflow_build_script():
-    content = WORKFLOW.read_text(encoding="utf-8")
-    section = content.split("      - name: Build only the selected Java service\n", 1)[1]
-    section = section.split("        run: |\n", 1)[1]
-    section = section.split("      - uses: docker/setup-buildx-action@v3", 1)[0]
-    script = textwrap.dedent(section)
+    script = (ROOT / "scripts" / "gradle-retry.sh").read_text(encoding="utf-8")
     # CI uses bounded backoff; the mock tests should not spend time sleeping.
     return script.replace('sleep "$((attempt * 10))"', "sleep 0")
 

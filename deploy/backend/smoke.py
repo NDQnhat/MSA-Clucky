@@ -1,9 +1,32 @@
 import json
 import os
 import time
+from pathlib import Path
+from urllib.parse import urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+
+def report_listeners():
+    # Check local listeners only. Do not log hostnames, response bodies or runtime.env.
+    ports = set()
+    try:
+        for path in (Path('/proc/net/tcp'), Path('/proc/net/tcp6')):
+            if not path.exists():
+                continue
+            for row in path.read_text().splitlines()[1:]:
+                fields = row.split()
+                if fields[3] == '0A':  # TCP_LISTEN
+                    ports.add(int(fields[1].split(':')[1], 16))
+    except (OSError, IndexError, ValueError):
+        print('Cannot inspect local TCP listeners')
+        return
+    for scope in ('customer', 'admin'):
+        origin = urlsplit(os.environ[f'FRONTEND_{scope.upper()}_URL'])
+        port = origin.port or (443 if origin.scheme == 'https' else 80)
+        same_host = origin.hostname == os.environ.get('VPS_HOST', '').lower()
+        print(f'{scope}: scheme={origin.scheme}, port={port}, host_matches_vps={same_host}, '
+              f'local_listener={port in ports}')
 
 def response(url, headers=None, body=None):
     request = Request(url, headers=headers or {}, data=body)
@@ -40,5 +63,10 @@ if __name__ == "__main__":
                 break
             except (RuntimeError, URLError, TimeoutError, ValueError) as failure:
                 if attempt == 5:
+                    if isinstance(failure, (URLError, TimeoutError)):
+                        report_listeners()
+                        reason = getattr(failure, 'reason', failure)
+                        raise SystemExit(f'{scope}: public connection failed: {type(reason).__name__} '
+                                         f'(errno={getattr(reason, "errno", None)})')
                     raise SystemExit(str(failure))
                 time.sleep(5)

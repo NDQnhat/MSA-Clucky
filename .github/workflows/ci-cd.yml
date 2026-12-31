@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: frontend-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: clucky-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   # Never interrupt a production deployment midway through a release switch.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -21,7 +21,45 @@ env:
   RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
+  scope:
+    name: Determine required checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.paths.outputs.backend }}
+      ai: ${{ steps.paths.outputs.ai }}
+      nextjs: ${{ steps.paths.outputs.nextjs }}
+      react: ${{ steps.paths.outputs.react }}
+      ui: ${{ steps.paths.outputs.ui }}
+      deploy: ${{ steps.gate.outputs.should_deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify production baseline
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        id: gate
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          VPS_HOST: ${{ vars.VPS_HOST || secrets.VPS_HOST }}
+          VPS_PORT: ${{ vars.VPS_PORT || secrets.VPS_PORT || '8686' }}
+          VPS_USER: ${{ vars.VPS_USER || secrets.VPS_USER }}
+          VPS_WORKDIR: ${{ vars.VPS_WORKDIR || secrets.VPS_WORKDIR || '/opt/clucky' }}
+          SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: python3 deploy/release_gate.py
+      - id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || steps.gate.outputs.base }}
+        run: python3 deploy/ci_scope.py
+      - name: Check shared error catalog
+        if: steps.paths.outputs.backend == 'true' || steps.paths.outputs.ui == 'true'
+        run: node scripts/generate-errors.mjs --check
+
   ai-assistant:
+    needs: scope
+    if: needs.scope.outputs.ai == 'true'
     name: AI Assistant / Python unit tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -42,6 +80,8 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
   backend:
+    needs: scope
+    if: needs.scope.outputs.backend == 'true'
     name: Backend / tests and migrations
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -68,29 +108,10 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
       - name: Backend regression tests
-        working-directory: backend
-        run: |
-          set -euo pipefail
-          test_log="$(mktemp)"
-          trap 'rm -f "$test_log"' EXIT
-          for attempt in 1 2 3; do
-            args=(test --continue --no-daemon --max-workers=2)
-            if (( attempt > 1 )); then args+=(--refresh-dependencies); fi
-            echo "Gradle backend test attempt $attempt/3"
-            if bash gradlew "${args[@]}" 2>&1 | tee "$test_log"; then
-              exit 0
-            fi
-            if (( attempt == 3 )) || ! grep -Eq 'Could not resolve|Could not find .*\.(pom|jar)|Could not download|Read timed out|Connection reset|UnknownHostException' "$test_log"; then
-              echo "::error title=Backend regression tests failed::Gradle test task failed (attempt $attempt/3)"
-              exit 1
-            fi
-            echo "::warning title=Retrying Maven artifact resolution::Retrying backend tests with --refresh-dependencies"
-            sleep "$((attempt * 10))"
-          done
+        run: bash scripts/gradle-retry.sh test
       - name: Deployment configuration tests
         run: |
-          python3 -m unittest discover -s deploy -p test_images.py
-          python3 -m unittest discover -s deploy -p 'test_release_*.py'
+          python3 -m unittest discover -s deploy -p 'test_*.py'
           python3 -m unittest discover -s deploy/backend -p 'test*.py'
           python3 -m unittest discover -s deploy/identity -p 'test*.py'
           python3 -m unittest discover -s scripts -p 'test_*.py'
@@ -102,6 +123,9 @@ jobs:
           retention-days: 7
 
   frontend:
+    needs: scope
+    # Keep both matrix check names visible to main branch protection on PRs.
+    if: always() && !cancelled() && (github.event_name == 'pull_request' || needs.scope.outputs.ui == 'true')
     name: ${{ matrix.app }} / lint, test, build
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -113,39 +137,70 @@ jobs:
       run:
         working-directory: frontend/${{ matrix.app }}
     steps:
+      - name: Block protected checks when scope detection failed
+        if: needs.scope.result != 'success'
+        working-directory: .
+        run: exit 1
+      - name: Record why UI builds are unnecessary
+        if: needs.scope.outputs.ui == 'false'
+        working-directory: .
+        run: echo 'No UI or shared inputs changed.'
       - name: Checkout
+        if: needs.scope.outputs.ui == 'true'
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - name: Setup Node.js
+        if: needs.scope.outputs.ui == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/${{ matrix.app }}/package-lock.json
 
-      # The error contract is shared by both frontends and all backend services.
-      # Keep this check in the required Next.js matrix job and run it only once.
-      - name: Check generated error catalog
-        if: matrix.app == 'nextjs'
-        run: node ../../scripts/generate-errors.mjs --check
-
       - name: Install dependencies
+        if: needs.scope.outputs.ui == 'true'
         run: bash ../../scripts/npm-ci-retry.sh
 
       - name: ESLint
+        if: needs.scope.outputs[matrix.app] == 'true'
         run: npm run lint
 
       - name: Unit tests
+        if: needs.scope.outputs[matrix.app] == 'true'
         run: npm test
 
-      - name: Production build
+      - name: Build customer for Playwright
+        if: needs.scope.outputs.ui == 'true' && matrix.app == 'nextjs'
+        env:
+          INTERNAL_API_URL: "http://127.0.0.1:4175"
+          NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN: "pk.playwright-test-token"
         run: npm run build
+      - name: Build admin for Playwright
+        if: needs.scope.outputs.ui == 'true' && matrix.app == 'react'
+        run: npm run build
+      - name: Archive production output including hidden files
+        if: needs.scope.outputs.ui == 'true'
+        run: |
+          if [[ '${{ matrix.app }}' == nextjs ]]; then
+            tar --exclude=.next/cache -cf ../nextjs.tar .next
+          else
+            tar -cf ../react.tar dist
+          fi
+      - uses: actions/upload-artifact@v4
+        if: needs.scope.outputs.ui == 'true'
+        with:
+          name: ui-${{ matrix.app }}
+          overwrite: true
+          path: frontend/${{ matrix.app }}.tar
+          if-no-files-found: error
+          retention-days: 7
 
   ui:
     name: Playwright / customer and admin
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    needs: [scope, frontend]
+    if: needs.scope.outputs.ui == 'true'
     runs-on: ubuntu-latest
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble
@@ -176,17 +231,15 @@ jobs:
         run: bash ../../scripts/npm-ci-retry.sh
         working-directory: frontend/react
 
-      # The existing Playwright suite starts Next.js in production mode,
-      # plus the admin production preview and the Google/payment fixture server.
-      - name: Build customer for UI tests
-        run: npm run build
-        env:
-          INTERNAL_API_URL: "http://127.0.0.1:4175"
-          NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN: "pk.playwright-test-token"
-
-      - name: Build admin for UI tests
-        run: npm run build
-        working-directory: frontend/react
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ui-*
+          path: frontend
+          merge-multiple: true
+      - name: Restore both verified production builds
+        run: |
+          tar -xf ../nextjs.tar
+          tar -C ../react -xf ../react.tar
 
       - name: UI tests
         run: npm run test:ui
@@ -207,7 +260,8 @@ jobs:
 
   preflight:
     name: Plan changed images
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: scope
+    if: github.ref == 'refs/heads/main' && needs.scope.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: frontend-production
@@ -217,9 +271,9 @@ jobs:
     outputs:
       builds: ${{ steps.plan.outputs.builds }}
       release_id: ${{ steps.plan.outputs.release_id }}
-      should_deploy: ${{ steps.release_gate.outputs.should_deploy }}
     env:
       BACKEND_ENV_JSON: ${{ secrets.BACKEND_ENV_JSON }}
+      CLUCKY_REDIS_PASSWORD: ${{ secrets.CLUCKY_REDIS_PASSWORD }}
       VPS_HOST: ${{ vars.VPS_HOST || secrets.VPS_HOST }}
       PUBLIC_API_URL: ${{ vars.FRONTEND_API_URL }}
       FIREBASE_API_KEY: ${{ vars.NEXT_PUBLIC_FIREBASE_API_KEY }}
@@ -231,34 +285,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # The release gate compares against the live deployment, which may
-          # predate several documentation-only pushes or failed releases.
-          fetch-depth: 0
-      - name: Check documentation-only push against active production
-        id: release_gate
+      - name: Validate environment before registry setup
         env:
-          PUSH_BEFORE: ${{ github.event.before }}
-          VPS_HOST: ${{ vars.VPS_HOST || secrets.VPS_HOST }}
-          VPS_PORT: ${{ vars.VPS_PORT || secrets.VPS_PORT || '8686' }}
-          VPS_USER: ${{ vars.VPS_USER || secrets.VPS_USER }}
-          VPS_WORKDIR: ${{ vars.VPS_WORKDIR || secrets.VPS_WORKDIR || '/opt/clucky' }}
-          SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
-        run: python3 deploy/release_gate.py
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: python3 deploy/images.py validate
       - uses: docker/setup-buildx-action@v3
-        if: steps.release_gate.outputs.should_deploy == 'true'
       - uses: docker/login-action@v3
-        if: steps.release_gate.outputs.should_deploy == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Reuse images with identical source and build arguments
-        if: steps.release_gate.outputs.should_deploy == 'true'
         id: plan
         run: python3 deploy/images.py plan
       - uses: actions/upload-artifact@v4
-        if: steps.release_gate.outputs.should_deploy == 'true'
         with:
           name: release-plan-${{ env.RELEASE_ID }}
           path: release-plan.json
@@ -268,7 +308,7 @@ jobs:
   images:
     name: Package image / ${{ matrix.build }}
     needs: preflight
-    if: needs.preflight.outputs.should_deploy == 'true' && needs.preflight.outputs.builds != '[]'
+    if: needs.preflight.outputs.builds != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: frontend-production
@@ -303,33 +343,7 @@ jobs:
         if: steps.image.outputs.context == 'backend'
         env:
           SERVICE: ${{ steps.image.outputs.service }}
-        run: |
-          set -euo pipefail
-          cd backend
-          # Gradle may restore cached negative Maven Central artifact lookups.
-          # Only retry dependency-resolution failures, forcing a fresh lookup;
-          # genuine compilation errors still fail immediately.
-          build_log="$(mktemp)"
-          for attempt in 1 2 3; do
-            args=(":$SERVICE:bootJar" --no-daemon --max-workers=2 --build-cache)
-            if (( attempt > 1 )); then
-              args+=(--refresh-dependencies)
-            fi
-            echo "Gradle build attempt $attempt/3 for $SERVICE"
-            if bash gradlew "${args[@]}" 2>&1 | tee "$build_log"; then
-              rm -f "$build_log"
-              break
-            fi
-            if (( attempt == 3 )) || ! grep -Eq 'Could not resolve|Could not find .*\.jar|Could not download|Read timed out|Connection reset' "$build_log"; then
-              echo "::error title=Gradle image build failed::Unable to build $SERVICE (attempt $attempt/3)"
-              rm -f "$build_log"
-              exit 1
-            fi
-            echo "::warning title=Retrying Maven artifact resolution::Retrying $SERVICE with --refresh-dependencies"
-            sleep "$((attempt * 10))"
-          done
-          mkdir -p ../image-context
-          cp "$SERVICE/build/libs/$SERVICE-0.1.0-SNAPSHOT.jar" ../image-context/app.jar
+        run: bash scripts/gradle-retry.sh image
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -356,8 +370,13 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ steps.image.outputs.service }}
           cache-to: type=gha,scope=${{ steps.image.outputs.service }},mode=max
+      - name: Verify AI image imports before integration healthcheck on VPS
+        if: steps.image.outputs.service == 'ai-assistant-service'
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: docker run --rm --network none -e ENVIRONMENT=test "$IMAGE" python -c 'from app.main import app'
       - name: Check frontend container health before publishing
-        if: steps.image.outputs.context != 'backend'
+        if: startsWith(steps.image.outputs.context, 'frontend/')
         env:
           IMAGE: ${{ steps.image.outputs.image }}
         run: |
@@ -378,12 +397,17 @@ jobs:
         run: docker push "$IMAGE"
 
   deploy:
-    name: Deploy infrastructure, backend and frontends to VPS
-    needs: [preflight, images]
+    name: Deploy changed services to VPS
+    needs: [scope, preflight, images, backend, ai-assistant, frontend, ui]
     if: >-
-      always() && !cancelled() && needs.preflight.result == 'success' &&
-      needs.preflight.outputs.should_deploy == 'true' &&
-      (needs.images.result == 'success' || needs.images.result == 'skipped')
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.scope.result == 'success' && needs.scope.outputs.deploy == 'true' &&
+      needs.preflight.result == 'success' &&
+      (needs.images.result == 'success' || (needs.preflight.outputs.builds == '[]' && needs.images.result == 'skipped')) &&
+      needs.backend.result == (needs.scope.outputs.backend == 'false' && 'skipped' || 'success') &&
+      needs.ai-assistant.result == (needs.scope.outputs.ai == 'false' && 'skipped' || 'success') &&
+      needs.frontend.result == (needs.scope.outputs.ui == 'false' && 'skipped' || 'success') &&
+      needs.ui.result == (needs.scope.outputs.ui == 'false' && 'skipped' || 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: frontend-production
@@ -394,8 +418,6 @@ jobs:
       group: clucky-full-stack-production
       cancel-in-progress: false
     env:
-      # Retain the packaged ID when only a failed deployment job is rerun.
-      RELEASE_ID: ${{ needs.preflight.outputs.release_id }}
       DEPLOY_HOST: ${{ vars.VPS_HOST || secrets.VPS_HOST }}
       DEPLOY_PORT: ${{ vars.VPS_PORT || secrets.VPS_PORT || '8686' }}
       DEPLOY_USER: ${{ vars.VPS_USER || secrets.VPS_USER }}
@@ -418,7 +440,7 @@ jobs:
       - name: Download release plan
         uses: actions/download-artifact@v4
         with:
-          name: release-plan-${{ env.RELEASE_ID }}
+          name: release-plan-${{ needs.preflight.outputs.release_id }}
 
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -435,66 +457,27 @@ jobs:
           SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
         shell: bash
         run: |
-          set -euo pipefail
-          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo 'Invalid or missing VPS_HOST' >&2; exit 1; }
-          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo 'Invalid or missing VPS_USER' >&2; exit 1; }
-          [[ "$VPS_WORKDIR" =~ ^/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || { echo 'VPS_WORKDIR must be an absolute path without spaces, dot segments or a trailing slash.' >&2; exit 1; }
-          [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] && ((10#$DEPLOY_PORT >= 1 && 10#$DEPLOY_PORT <= 65535)) || { echo 'Invalid SSH port' >&2; exit 1; }
-          [[ -n "$SSH_PRIVATE_KEY" && -n "$SSH_KNOWN_HOSTS" ]] || { echo 'Configure VPS_SSH_KEY and verified VPS_SSH_KNOWN_HOSTS first.' >&2; exit 1; }
-          umask 077
-          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > "$RUNNER_TEMP/frontend_key"
-          printf '%s\n' "$SSH_KNOWN_HOSTS" | tr -d '\r' > "$RUNNER_TEMP/frontend_known_hosts"
+          source deploy/ssh.sh prepare
           cp deploy/frontend/compose.yml deploy/frontend/deploy.sh bundle/
           printf 'IMAGE_TAG=%s\n' "$RELEASE_ID" > bundle/release.env
           (cd bundle && sha256sum images.json compose.yml deploy.sh release.env > SHA256SUMS)
           cp deploy/backend/compose.yml deploy/backend/deploy.sh deploy/backend/prepare.py deploy/backend/smoke.py backend-bundle/
-          cp deploy/identity/firebase_secret.py backend-bundle/install-firebase.py
+          cp deploy/{rollout,release_probe}.py deploy/identity/firebase_secret.py backend-bundle/
           mkdir -p backend-bundle/config-repo
           cp config-repo/*.yml backend-bundle/config-repo/
           (cd backend-bundle && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 
-      - name: Provision secrets and deploy complete stack
+      - name: Reconcile changed services and verify release
         env:
+          VPS_HOST: ${{ vars.VPS_HOST || secrets.VPS_HOST }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           BACKEND_ENV_JSON: ${{ secrets.BACKEND_ENV_JSON }}
+          CLUCKY_REDIS_PASSWORD: ${{ secrets.CLUCKY_REDIS_PASSWORD }}
           EXPECTED_FIREBASE_PROJECT_ID: ${{ vars.NEXT_PUBLIC_FIREBASE_PROJECT_ID }}
         shell: bash
         run: |
-          set -euo pipefail
-          [[ -n "$FIREBASE_SERVICE_ACCOUNT_JSON" && -n "$BACKEND_ENV_JSON" ]] || { echo 'Configure FIREBASE_SERVICE_ACCOUNT_JSON and BACKEND_ENV_JSON.' >&2; exit 1; }
-          python3 - <<'PY'
-          import json, os, sys
-          try:
-              project = json.loads(os.environ['FIREBASE_SERVICE_ACCOUNT_JSON'])['project_id']
-              if project != os.environ['EXPECTED_FIREBASE_PROJECT_ID']:
-                  raise ValueError()
-          except (ValueError, KeyError, TypeError):
-              sys.exit('Firebase server credential and frontend project must match.')
-          PY
-          target="$DEPLOY_USER@$DEPLOY_HOST"
-          incoming="$VPS_WORKDIR/frontend/incoming/$RELEASE_ID"
-          backend_incoming="$VPS_WORKDIR/backend/incoming/$RELEASE_ID"
-          registry_config="$VPS_WORKDIR/.registry-$RELEASE_ID"
-          options=(-i "$RUNNER_TEMP/frontend_key" -o BatchMode=yes -o IdentitiesOnly=yes
-            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/frontend_known_hosts"
-            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
-          ssh -p "$DEPLOY_PORT" "${options[@]}" "$target" "set -e; umask 077; mkdir -p '$incoming' '$backend_incoming'; command -v python3 >/dev/null; command -v flock >/dev/null; docker compose version >/dev/null"
-          cleanup_registry() {
-            ssh -p "$DEPLOY_PORT" "${options[@]}" "$target" "rm -f -- '$registry_config/config.json'; rmdir -- '$registry_config'" || true
-          }
-          trap cleanup_registry EXIT
-          printf '%s' "$REGISTRY_TOKEN" | ssh -p "$DEPLOY_PORT" "${options[@]}" "$target" "umask 077; mkdir -p '$registry_config'; DOCKER_CONFIG='$registry_config' docker login ghcr.io --username '$GITHUB_ACTOR' --password-stdin"
-          SECONDS=0
-          scp -r -P "$DEPLOY_PORT" "${options[@]}" backend-bundle/. "$target:$backend_incoming/"
-          scp -P "$DEPLOY_PORT" "${options[@]}" \
-            bundle/images.json bundle/compose.yml bundle/deploy.sh bundle/release.env bundle/SHA256SUMS "$target:$incoming/"
-          printf 'Release manifest upload: %ss\n' "$SECONDS"
-          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" | ssh -p "$DEPLOY_PORT" "${options[@]}" "$target" "python3 '$backend_incoming/install-firebase.py' '$VPS_WORKDIR'"
-          printf '%s' "$BACKEND_ENV_JSON" | ssh -p "$DEPLOY_PORT" "${options[@]}" "$target" "VPS_HOST='$DEPLOY_HOST' python3 '$backend_incoming/prepare.py' '$VPS_WORKDIR' '$RELEASE_ID'"
-          ssh -p "$DEPLOY_PORT" "${options[@]}" "$target" "DOCKER_CONFIG='$registry_config' VPS_WORKDIR='$VPS_WORKDIR' bash '$backend_incoming/deploy.sh' apply '$RELEASE_ID'"
-          ssh -p "$DEPLOY_PORT" "${options[@]}" "$target" "DOCKER_CONFIG='$registry_config' VPS_WORKDIR='$VPS_WORKDIR' bash '$incoming/deploy.sh' apply '$RELEASE_ID'"
-          ssh -p "$DEPLOY_PORT" "${options[@]}" "$target" "set -a; . '$VPS_WORKDIR/backend/current/runtime.env'; set +a; python3 '$VPS_WORKDIR/backend/current/smoke.py'"
+          bash deploy/publish.sh
 
       - name: Remove runner SSH material
         if: always()
