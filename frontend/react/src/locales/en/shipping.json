@@ -33,7 +33,12 @@
     "created": "Driver account created.",
     "locked": "Driver account locked.",
     "unlocked": "Driver account unlocked.",
-    "passwordReset": "Driver password reset."
+    "passwordReset": "Driver password reset.",
+    "presenceAvailable": "Available",
+    "presenceBusy": "On delivery",
+    "presenceOffline": "Offline",
+    "branchRequired": "Please select a branch",
+    "branchPlaceholder": "Select a branch"
   },
   "cod": {
     "title": "COD cash reconciliation",
@@ -52,7 +57,9 @@
     "confirmRemit": "Confirm remittance",
     "actualRemitted": "Actual cash received (VND)",
     "notePlaceholder": "Reconciliation note",
-    "remitted": "COD remittance recorded."
+    "remitted": "COD remittance recorded.",
+    "currencySuffix": "VND",
+    "allBranches": "All branches"
   },
   "ui": {
     "unableToContactTheCustomer": "Unable to contact the customer",
@@ -169,6 +176,31 @@
     "deliveryFailedActionRequired": "Delivery failed · action required",
     "waitingForRiderSeconds": "Waiting for the rider to arrive at the store · {{seconds}} seconds remaining",
     "secondsRemaining": "{{seconds}}s remaining",
-    "paymentMethodNeedsVerification": "Payment method {{method}} — payment status requires verification"
+    "paymentMethodNeedsVerification": "Payment method {{method}} — payment status requires verification",
+    "waitingForDriverGps": "Waiting for the driver to accept the order and share GPS coordinates.",
+    "liveDeliveryTrackingMap": "Live delivery tracking map",
+    "deliveryUpdated": "Delivery updated.",
+    "liveGpsBranchDriver": "LIVE GPS · Branch driver",
+    "historicalSimulationData": "Historical simulation data",
+    "driverLabel": "Driver:",
+    "gpsSignalDelayed": "Signal delayed",
+    "gpsLiveCoords": "Live ({{lat}}, {{lng}})",
+    "gpsWaitingSignal": "Waiting for GPS signal from driver app",
+    "prepaid": "Prepaid",
+    "codReconciliationLabel": "COD reconciliation:",
+    "collectedAmount": "(collected {{amount}})",
+    "deliveryProofAlt": "Proof of delivery photo",
+    "liveProofPrefix": "Live POD photo · ",
+    "historicalProofPrefix": "Historical proof · ",
+    "assignBranchDriver": "Assign branch driver",
+    "confirmDriverCodRemitted": "Confirm driver COD remittance",
+    "confirmItemsReturned": "Confirm items returned to store",
+    "dispatchRetryToDriver": "Redispatch to branch drivers",
+    "confirmDriverCodModalTitle": "Confirm driver COD remittance",
+    "confirmItemsReturnedModalTitle": "Confirm items returned to store",
+    "retryAttemptModalTitle": "Reopen delivery attempt",
+    "closeUnsuccessfulModalTitle": "Close failed delivery case",
+    "selectActiveBranchDriver": "Select an active branch driver",
+    "expectedAmountLabel": "Expected amount:"
   }
 }

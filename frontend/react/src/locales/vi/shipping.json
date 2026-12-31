@@ -33,7 +33,12 @@
     "created": "Đã tạo tài khoản tài xế.",
     "locked": "Đã khóa tài khoản tài xế.",
     "unlocked": "Đã mở khóa tài khoản tài xế.",
-    "passwordReset": "Đã cấp lại mật khẩu tài xế."
+    "passwordReset": "Đã cấp lại mật khẩu tài xế.",
+    "presenceAvailable": "Đang trực",
+    "presenceBusy": "Đang giao",
+    "presenceOffline": "Ngoại tuyến",
+    "branchRequired": "Vui lòng chọn chi nhánh",
+    "branchPlaceholder": "Chọn chi nhánh"
   },
   "cod": {
     "title": "Đối soát tiền mặt COD",
@@ -52,7 +57,9 @@
     "confirmRemit": "Xác nhận nộp tiền",
     "actualRemitted": "Số tiền thực nhận (VND)",
     "notePlaceholder": "Ghi chú đối soát (bắt buộc nếu có chênh lệch)",
-    "remitted": "Đã xác nhận đối soát COD."
+    "remitted": "Đã xác nhận đối soát COD.",
+    "currencySuffix": "đ",
+    "allBranches": "Tất cả chi nhánh"
   },
   "ui": {
     "unableToContactTheCustomer": "Không liên lạc được với khách",
@@ -169,6 +176,31 @@
     "deliveryFailedActionRequired": "Giao thất bại · Cần xử lý",
     "waitingForRiderSeconds": "Đang chờ shipper đến quán · còn {{seconds}} giây",
     "secondsRemaining": "Còn {{seconds}}s",
-    "paymentMethodNeedsVerification": "Phương thức {{method}} — cần kiểm tra trạng thái thanh toán"
+    "paymentMethodNeedsVerification": "Phương thức {{method}} — cần kiểm tra trạng thái thanh toán",
+    "waitingForDriverGps": "Đang chờ tài xế nhận đơn và chia sẻ tọa độ GPS.",
+    "liveDeliveryTrackingMap": "Bản đồ theo dõi giao hàng trực tiếp",
+    "deliveryUpdated": "Đã cập nhật giao hàng.",
+    "liveGpsBranchDriver": "LIVE GPS · Tài xế chi nhánh",
+    "historicalSimulationData": "Dữ liệu lịch sử mô phỏng",
+    "driverLabel": "Tài xế:",
+    "gpsSignalDelayed": "Tín hiệu tạm trễ",
+    "gpsLiveCoords": "Đang trực tiếp ({{lat}}, {{lng}})",
+    "gpsWaitingSignal": "Chưa nhận tín hiệu GPS từ app tài xế",
+    "prepaid": "Đã thanh toán trước",
+    "codReconciliationLabel": "Đối soát COD:",
+    "collectedAmount": "(đã thu {{amount}})",
+    "deliveryProofAlt": "Ảnh minh chứng giao hàng",
+    "liveProofPrefix": "Ảnh POD thực tế · ",
+    "historicalProofPrefix": "Minh chứng lịch sử · ",
+    "assignBranchDriver": "Gán tài xế chi nhánh",
+    "confirmDriverCodRemitted": "Xác nhận tài xế đã nộp tiền COD",
+    "confirmItemsReturned": "Xác nhận hàng đã hoàn về quán",
+    "dispatchRetryToDriver": "Phát lại cho tài xế nhận đơn",
+    "confirmDriverCodModalTitle": "Xác nhận tài xế nộp tiền COD",
+    "confirmItemsReturnedModalTitle": "Xác nhận hàng hoàn về quán",
+    "retryAttemptModalTitle": "Mở lại lần giao mới",
+    "closeUnsuccessfulModalTitle": "Đóng xử lý giao thất bại",
+    "selectActiveBranchDriver": "Chọn tài xế đang hoạt động của chi nhánh",
+    "expectedAmountLabel": "Số tiền phải thu:"
   }
 }

@@ -4,14 +4,16 @@ import { CheckCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { message } from '../../components/feedback';
 import { useAuth } from '../../context/AuthContext';
+import { formatMoney, normalizeLocale } from '../../i18n/core';
 import { getErrorMessage, liveShippingApi, storesApi, type CodSettlementItem, type CodSettlementSummary, type Store } from '../../lib/api';
 
-function vnd(v?: number | null) {
-  return `${Math.round(Number(v ?? 0)).toLocaleString('vi-VN')}đ`;
+function vnd(v: number | null | undefined, locale: string) {
+  return formatMoney(Math.round(Number(v ?? 0)), normalizeLocale(locale));
 }
 
 export const CodSettlementsPage: React.FC = () => {
-  const { t } = useTranslation('shipping');
+  const { t, i18n } = useTranslation('shipping');
+  const formatVnd = (v?: number | null) => vnd(v, i18n.language);
   const { user, isAdmin } = useAuth();
   const [summary, setSummary] = useState<CodSettlementSummary | null>(null);
   const [stores, setStores] = useState<Store[]>([]);
@@ -70,10 +72,10 @@ export const CodSettlementsPage: React.FC = () => {
           <Card><Statistic title={t('cod.pendingCount')} value={summary?.pendingCount ?? 0} /></Card>
         </Col>
         <Col xs={24} sm={8}>
-          <Card><Statistic title={t('cod.pendingAmount')} value={summary?.totalPendingAmount ?? 0} suffix="đ" /></Card>
+          <Card><Statistic title={t('cod.pendingAmount')} value={summary?.totalPendingAmount ?? 0} suffix={t('cod.currencySuffix')} /></Card>
         </Col>
         <Col xs={24} sm={8}>
-          <Card><Statistic title={t('cod.remittedAmount')} value={summary?.totalRemittedAmount ?? 0} suffix="đ" /></Card>
+          <Card><Statistic title={t('cod.remittedAmount')} value={summary?.totalRemittedAmount ?? 0} suffix={t('cod.currencySuffix')} /></Card>
         </Col>
       </Row>
 
@@ -86,7 +88,7 @@ export const CodSettlementsPage: React.FC = () => {
                 allowClear
                 showSearch
                 optionFilterProp="label"
-                placeholder="Tất cả chi nhánh"
+                placeholder={t('cod.allBranches')}
                 value={selectedStoreId}
                 onChange={setSelectedStoreId}
                 style={{ width: 220 }}
@@ -117,10 +119,10 @@ export const CodSettlementsPage: React.FC = () => {
           columns={[
             { title: t('cod.orderId'), dataIndex: 'orderId', render: (v: number) => `#${v}` },
             { title: t('cod.driver'), dataIndex: 'shipperName' },
-            { title: t('cod.expected'), dataIndex: 'expectedAmount', render: (v: number) => vnd(v) },
-            { title: t('cod.collected'), dataIndex: 'collectedAmount', render: (v: number) => vnd(v) },
-            { title: t('cod.remittedCol'), dataIndex: 'remittedAmount', render: (v?: number) => v != null ? vnd(v) : '—' },
-            { title: t('cod.variance'), dataIndex: 'varianceAmount', render: (v?: number) => v != null ? vnd(v) : '—' },
+            { title: t('cod.expected'), dataIndex: 'expectedAmount', render: (v: number) => formatVnd(v) },
+            { title: t('cod.collected'), dataIndex: 'collectedAmount', render: (v: number) => formatVnd(v) },
+            { title: t('cod.remittedCol'), dataIndex: 'remittedAmount', render: (v?: number) => v != null ? formatVnd(v) : '—' },
+            { title: t('cod.variance'), dataIndex: 'varianceAmount', render: (v?: number) => v != null ? formatVnd(v) : '—' },
             {
               title: t('cod.status'),
               dataIndex: 'status',
@@ -151,7 +153,7 @@ export const CodSettlementsPage: React.FC = () => {
         confirmLoading={busy}
         destroyOnHidden
       >
-        <p>{t('cod.expected')}: <strong>{vnd(target?.expectedAmount)}</strong></p>
+        <p>{t('cod.expected')}: <strong>{formatVnd(target?.expectedAmount)}</strong></p>
         <div style={{ marginBottom: 12 }}>
           <label style={{ display: 'block', marginBottom: 4 }}>{t('cod.actualRemitted')}</label>
           <InputNumber
@@ -162,7 +164,7 @@ export const CodSettlementsPage: React.FC = () => {
           />
           {target && remittedAmount !== target.expectedAmount && (
             <Tag color="warning" style={{ marginTop: 8 }}>
-              {t('cod.variance')}: {vnd(remittedAmount - target.expectedAmount)}
+              {t('cod.variance')}: {formatVnd(remittedAmount - target.expectedAmount)}
             </Tag>
           )}
         </div>

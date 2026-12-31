@@ -6,10 +6,10 @@ import { message } from '../../components/feedback';
 import { useAuth } from '../../context/AuthContext';
 import { getErrorMessage, liveShippingApi, shipperAdminApi, storesApi, type DriverProfileItem, type Store } from '../../lib/api';
 
-const PRESENCE_META: Record<string, { color: string; label: string }> = {
-  AVAILABLE: { color: 'green', label: 'Đang trực' },
-  BUSY: { color: 'gold', label: 'Đang giao' },
-  OFFLINE: { color: 'default', label: 'Ngoại tuyến' },
+const PRESENCE_META: Record<string, { color: string; labelKey: string }> = {
+  AVAILABLE: { color: 'green', labelKey: 'drivers.presenceAvailable' },
+  BUSY: { color: 'gold', labelKey: 'drivers.presenceBusy' },
+  OFFLINE: { color: 'default', labelKey: 'drivers.presenceOffline' },
 };
 
 interface ShipperAccount {
@@ -141,8 +141,8 @@ export const ShippersPage: React.FC = () => {
               title: t('drivers.presence'),
               render: (_: unknown, r: ShipperAccount) => {
                 const st = profiles[r.id]?.onlineStatus || 'OFFLINE';
-                const meta = PRESENCE_META[st] ?? { color: 'default', label: st };
-                return <Tag color={meta.color}>{meta.label}</Tag>;
+                const meta = PRESENCE_META[st];
+                return <Tag color={meta?.color ?? 'default'}>{meta ? t(meta.labelKey) : st}</Tag>;
               },
             },
             {
@@ -196,11 +196,11 @@ export const ShippersPage: React.FC = () => {
             <Input.Password />
           </Form.Item>
           {isAdmin && (
-            <Form.Item name="storeId" label={t('branch')} rules={[{ required: true, message: 'Vui lòng chọn chi nhánh' }]}>
+            <Form.Item name="storeId" label={t('branch')} rules={[{ required: true, message: t('drivers.branchRequired') }]}>
               <Select
                 showSearch
                 optionFilterProp="label"
-                placeholder="Chọn chi nhánh"
+                placeholder={t('drivers.branchPlaceholder')}
                 options={stores.map((s) => ({
                   value: s.id,
                   label: `${s.name} (#${s.id})`,

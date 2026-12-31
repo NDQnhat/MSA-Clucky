@@ -1,4 +1,5 @@
 import i18n from "../i18n/index.ts";
+import { formatMoney, normalizeLocale } from '../i18n/core';
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Input, InputNumber, Modal, Select, Space, Tag } from 'antd';
@@ -31,7 +32,7 @@ function validRoute(data?: ShipmentSimulationTracking | null): Point[] {
 }
 
 function vnd(v?: number | null) {
-  return `${Math.round(Number(v ?? 0)).toLocaleString('vi-VN')}đ`;
+  return formatMoney(Math.round(Number(v ?? 0)), normalizeLocale(i18n.language));
 }
 
 async function subscribeAdminSse(
@@ -161,10 +162,10 @@ function ShipmentRouteMap({ tracking }: { tracking: ShipmentSimulationTracking }
   }, [live]);
 
   const hasData = points.length >= 2 || Boolean(live) || Boolean(tracking.storeLocation) || Boolean(tracking.customerLocation);
-  if (!hasData) return <Alert type="info" showIcon message="Đang chờ tài xế nhận đơn và chia sẻ tọa độ GPS." />;
+  if (!hasData) return <Alert type="info" showIcon message={i18n.t('shipping:ui.waitingForDriverGps')} />;
   return (
     <div className={styles.mapWrap}>
-      <div ref={holder} className={styles.map} aria-label="Bản đồ theo dõi giao hàng trực tiếp" role="region" />
+      <div ref={holder} className={styles.map} aria-label={i18n.t('shipping:ui.liveDeliveryTrackingMap')} role="region" />
       {error && <Alert type="warning" showIcon message={error} />}
     </div>
   );
@@ -284,7 +285,7 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
         await liveShippingApi.remitCod(orderId, { remittedAmount, note: note.trim() || undefined });
       }
       setAction(null);
-      message.success('Đã cập nhật giao hàng.');
+      message.success(i18n.t('shipping:ui.deliveryUpdated'));
       await refresh();
       onChanged?.();
     } catch (e) {
@@ -303,11 +304,11 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
   const codPendingRemit = tracking?.codSettlement?.status === 'COLLECTED_BY_RIDER';
 
   return (
-    <section className={styles.panel} aria-label="Theo dõi giao hàng">
+    <section className={styles.panel} aria-label={i18n.t('shipping:ui.trackDelivery')}>
       <div className={styles.titleRow}>
         <h3>{i18n.t('shipping:ui.trackDelivery')}</h3>
         <Tag color={isLive ? 'green' : 'orange'}>
-          {isLive ? 'LIVE GPS · Tài xế chi nhánh' : 'Dữ liệu lịch sử mô phỏng'}
+          {isLive ? i18n.t('shipping:ui.liveGpsBranchDriver') : i18n.t('shipping:ui.historicalSimulationData')}
         </Tag>
       </div>
       {loading && !tracking && <p>{i18n.t('shipping:ui.loadingShipmentDetailsFromShippingService')}</p>}
@@ -324,21 +325,21 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
         <>
           <div className={styles.status} role="status">
             <strong>{tracking.status} {tracking.phase && tracking.phase !== tracking.status ? `· ${tracking.phase}` : ''}</strong>
-            <span>Lần giao #{tracking.attemptNumber || 0}</span>
+            <span>{i18n.t('shipping:ui.deliveryAttempt')}{tracking.attemptNumber || 0}</span>
           </div>
           <ShipmentRouteMap tracking={tracking} />
           <div className={styles.details}>
             <p><strong>{i18n.t('shipping:ui.recipient')}</strong> {tracking.customerName || '—'} {tracking.phone && <a href={`tel:${tracking.phone}`}>{tracking.phone}</a>}</p>
             <p><strong>{i18n.t('shipping:ui.address')}</strong> {tracking.address || '—'}</p>
             {tracking.driver && (
-              <p><strong>Tài xế:</strong> {tracking.driver.fullName} {tracking.driver.vehiclePlate ? `· ${tracking.driver.vehiclePlate}` : ''} {tracking.driver.phone && <a href={`tel:${tracking.driver.phone}`}>{tracking.driver.phone}</a>}</p>
+              <p><strong>{i18n.t('shipping:ui.driverLabel')}</strong> {tracking.driver.fullName} {tracking.driver.vehiclePlate ? `· ${tracking.driver.vehiclePlate}` : ''} {tracking.driver.phone && <a href={`tel:${tracking.driver.phone}`}>{tracking.driver.phone}</a>}</p>
             )}
             {isLive && ['ASSIGNED', 'PICKED_UP', 'SHIPPING'].includes(tracking.status) && (
-              <p><strong>GPS:</strong> {tracking.currentLocation ? (tracking.currentLocation.stale ? 'Tín hiệu tạm trễ' : `Đang trực tiếp (${tracking.currentLocation.lat.toFixed(5)}, ${tracking.currentLocation.lng.toFixed(5)})`) : 'Chưa nhận tín hiệu GPS từ app tài xế'}</p>
+              <p><strong>GPS:</strong> {tracking.currentLocation ? (tracking.currentLocation.stale ? i18n.t('shipping:ui.gpsSignalDelayed') : i18n.t('shipping:ui.gpsLiveCoords', { lat: tracking.currentLocation.lat.toFixed(5), lng: tracking.currentLocation.lng.toFixed(5) })) : i18n.t('shipping:ui.gpsWaitingSignal')}</p>
             )}
-            <p><strong>COD:</strong> {tracking.codAmount && tracking.codAmount > 0 ? vnd(tracking.codAmount) : 'Đã thanh toán trước'}</p>
+            <p><strong>COD:</strong> {tracking.codAmount && tracking.codAmount > 0 ? vnd(tracking.codAmount) : i18n.t('shipping:ui.prepaid')}</p>
             {tracking.codSettlement && (
-              <p><strong>Đối soát COD:</strong> <Tag color={tracking.codSettlement.status === 'REMITTED_TO_STORE' ? 'success' : tracking.codSettlement.status === 'DISCREPANCY' ? 'error' : 'warning'}>{tracking.codSettlement.status}</Tag> (đã thu {vnd(tracking.codSettlement.collectedAmount)})</p>
+              <p><strong>{i18n.t('shipping:ui.codReconciliationLabel')}</strong> <Tag color={tracking.codSettlement.status === 'REMITTED_TO_STORE' ? 'success' : tracking.codSettlement.status === 'DISCREPANCY' ? 'error' : 'warning'}>{tracking.codSettlement.status}</Tag> {i18n.t('shipping:ui.collectedAmount', { amount: vnd(tracking.codSettlement.collectedAmount) })}</p>
             )}
             {failed && (
               <p><strong>{i18n.t('shipping:ui.reason')}</strong> {tracking.failureCode || '—'} {tracking.failureNote && `· ${tracking.failureNote}`}</p>
@@ -346,26 +347,26 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
           </div>
           {proofUrl && (
             <figure className={styles.proof}>
-              <img src={proofUrl} alt="Ảnh minh chứng giao hàng" />
-              <figcaption>{isLive ? 'Ảnh POD thực tế · ' : 'Minh chứng lịch sử · '}{tracking.proof?.capturedAt ? new Date(tracking.proof.capturedAt).toLocaleString('vi-VN') : ''}</figcaption>
+              <img src={proofUrl} alt={i18n.t('shipping:ui.deliveryProofAlt')} />
+              <figcaption>{isLive ? i18n.t('shipping:ui.liveProofPrefix') : i18n.t('shipping:ui.historicalProofPrefix')}{tracking.proof?.capturedAt ? new Date(tracking.proof.capturedAt).toLocaleString('vi-VN') : ''}</figcaption>
             </figure>
           )}
           {isLive && (
             <Space wrap className={styles.actions}>
               {manager && tracking.status === 'CREATED' && (
-                <Button type="primary" onClick={() => void openAction('assign')}>Gán tài xế chi nhánh</Button>
+                <Button type="primary" onClick={() => void openAction('assign')}>{i18n.t('shipping:ui.assignBranchDriver')}</Button>
               )}
               {codPendingRemit && (
-                <Button type="primary" onClick={() => void openAction('remit')}>Xác nhận tài xế đã nộp tiền COD</Button>
+                <Button type="primary" onClick={() => void openAction('remit')}>{i18n.t('shipping:ui.confirmDriverCodRemitted')}</Button>
               )}
               {failed && !closed && !returned && (
-                <Button onClick={() => void openAction('return')}>Xác nhận hàng đã hoàn về quán</Button>
+                <Button onClick={() => void openAction('return')}>{i18n.t('shipping:ui.confirmItemsReturned')}</Button>
               )}
               {manager && failed && !closed && returned && (tracking.attemptNumber ?? 1) < (tracking.maxAttempts ?? 3) && (
-                <Button type="primary" onClick={() => void openAction('retry')}>Phát lại cho tài xế nhận đơn</Button>
+                <Button type="primary" onClick={() => void openAction('retry')}>{i18n.t('shipping:ui.dispatchRetryToDriver')}</Button>
               )}
               {manager && failed && !closed && returned && (
-                <Button danger onClick={() => void openAction('close')}>Đóng xử lý — giao không thành công</Button>
+                <Button danger onClick={() => void openAction('close')}>{i18n.t('shipping:ui.closeCaseDeliveryUnsuccessful')}</Button>
               )}
             </Space>
           )}
@@ -374,11 +375,11 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
 
       <Modal
         title={
-          action === 'assign' ? 'Gán tài xế chi nhánh'
-            : action === 'remit' ? 'Xác nhận tài xế nộp tiền COD'
-              : action === 'return' ? 'Xác nhận hàng hoàn về quán'
-                : action === 'retry' ? 'Mở lại lần giao mới'
-                  : 'Đóng xử lý giao thất bại'
+          action === 'assign' ? i18n.t('shipping:ui.assignBranchDriver')
+            : action === 'remit' ? i18n.t('shipping:ui.confirmDriverCodModalTitle')
+              : action === 'return' ? i18n.t('shipping:ui.confirmItemsReturnedModalTitle')
+                : action === 'retry' ? i18n.t('shipping:ui.retryAttemptModalTitle')
+                  : i18n.t('shipping:ui.closeUnsuccessfulModalTitle')
         }
         open={Boolean(action)}
         onCancel={() => { if (!busy) setAction(null); }}
@@ -393,7 +394,7 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
         {action === 'assign' && (
           <Select
             style={{ width: '100%' }}
-            placeholder="Chọn tài xế đang hoạt động của chi nhánh"
+            placeholder={i18n.t('shipping:ui.selectActiveBranchDriver')}
             value={shipperId}
             onChange={setShipperId}
             options={shippers.map(s => ({ value: s.id, label: `${s.fullName}${s.phone ? ` (${s.phone})` : ''}` }))}
@@ -401,7 +402,7 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
         )}
         {action === 'remit' && tracking?.codSettlement && (
           <div style={{ marginBottom: 12 }}>
-            <p>Số tiền phải thu: <strong>{vnd(tracking.codSettlement.expectedAmount)}</strong></p>
+            <p>{i18n.t('shipping:ui.expectedAmountLabel')} <strong>{vnd(tracking.codSettlement.expectedAmount)}</strong></p>
             <InputNumber min={0} value={remittedAmount} onChange={v => setRemittedAmount(Number(v ?? 0))} style={{ width: '100%' }} />
           </div>
         )}
@@ -411,7 +412,7 @@ export function ShipmentSimulationPanel({ orderId, onChanged }: { orderId: strin
             onChange={e => setNote(e.target.value)}
             maxLength={1000}
             rows={3}
-            placeholder={action === 'close' ? 'Ghi chú bắt buộc' : 'Ghi chú (tùy chọn)'}
+            placeholder={action === 'close' ? i18n.t('shipping:ui.noteRequired') : i18n.t('shipping:ui.noteOptional')}
           />
         )}
       </Modal>
